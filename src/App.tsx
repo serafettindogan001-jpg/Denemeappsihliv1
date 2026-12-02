@@ -1,0 +1,2719 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ASSOCIATION_BANK_INFO,
+  BOARD_MEMBERS,
+  CULTURE_STORIES,
+  DEFAULT_SOCIAL_MEDIA_CONFIG,
+  DEFAULT_YOUTUBE_CONFIG,
+  IMPORTANT_PHONES,
+  INITIAL_ABOUT_CONFIG,
+  INITIAL_AD_BANNERS,
+  INITIAL_AID_REQUESTS,
+  INITIAL_ANNOUNCEMENTS,
+  INITIAL_BUS_SCHEDULES,
+  INITIAL_CONTACT_MESSAGES,
+  INITIAL_DOLMUS_STOPS,
+  INITIAL_EVENT_APPLICATIONS,
+  INITIAL_GALLERY_PHOTOS,
+  INITIAL_JOB_APPLICATIONS,
+  INITIAL_LUGAT,
+  INITIAL_MEMBERS,
+  INITIAL_NOTIFICATIONS,
+  INITIAL_ORDERS,
+  INITIAL_POSTS,
+  INITIAL_PRODUCTS,
+  INITIAL_PROMO_SLIDES,
+  INITIAL_VOLUNTEERS,
+  MEMBER_AVATAR_IMAGE,
+} from './data/sihliData';
+import { formatTurkishTimestamp } from './data/turkeyLocations';
+import {
+  formatPersonName,
+  getAnnouncementCategoryLabel,
+  sortAnnouncementsNewestFirst,
+} from './utils/text';
+import type {
+  AboutConfig,
+  AdBannerItem,
+  AidRequestRecord,
+  AnnouncementItem,
+  AppNotification,
+  BankTransferConfig,
+  BoardMember,
+  BusScheduleRow,
+  CartItem,
+  CommunityPost,
+  ContactMessageRecord,
+  CultureStory,
+  DolmusStopRecord,
+  EventApplication,
+  FormReplyMessage,
+  GalleryPhoto,
+  ImportantPhone,
+  JobApplicationRecord,
+  LugatEntry,
+  MemberRecord,
+  NavTab,
+  OrderRecord,
+  PaymentMethod,
+  PrayerLocationState,
+  ReportRecord,
+  ScheduledNotificationRecord,
+  ServicePanelTab,
+  SocialMediaConfig,
+  StoreProduct,
+  UserSession,
+  VolunteerApplication,
+  YouTubeConfig,
+} from './types/sihli';
+import { initNativeSystemBars, syncSystemStatusBar } from './utils/mobileSystem';
+import {
+  cancelNativeScheduledNotification,
+  dispatchPhoneNotification,
+  registerNotificationServiceWorker,
+  requestPhoneNotificationPermission,
+  syncScheduledNotificationsWithDevice,
+} from './utils/phoneNotifications';
+import { AppShell } from './components/layout/AppShell';
+import { AuthView } from './components/views/AuthView';
+import { HomeView } from './components/views/HomeView';
+import { ServicesView } from './components/views/ServicesView';
+import { StoreView } from './components/views/StoreView';
+import { AnnouncementsView } from './components/views/AnnouncementsView';
+import { ProfileView } from './components/views/ProfileView';
+import { DashboardView } from './components/views/DashboardView';
+import { AnnouncementDetailModal } from './components/announcements/AnnouncementCard';
+import { CreateSheetModal, type SheetMode } from './components/modals/CreateSheetModal';
+import { CartModal, NotificationsModal } from './components/modals/CartAndNotificationsModal';
+import { GlobalSearchModal } from './components/modals/GlobalSearchModal';
+import { SponsorDetailModal } from './components/modals/SponsorDetailModal';
+import { WelcomeSplashView } from './components/views/WelcomeSplashView';
+
+export default function App() {
+  const [session, setSession] = useState<UserSession | null>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-session-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as UserSession;
+        if (parsed && parsed.fullName && parsed.phone) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return null;
+  });
+  const [showWelcomeSplash, setShowWelcomeSplash] = useState<boolean>(true);
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('sihli-dark-mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-notifications-enabled-v1');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [activeServiceTab, setActiveServiceTab] = useState<ServicePanelTab>('job-applications');
+  const [serviceViewMode, setServiceViewMode] = useState<'menu' | 'detail'>('menu');
+
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
+
+  useEffect(() => {
+    syncSystemStatusBar(isDark);
+    try {
+      window.localStorage.setItem('sihli-dark-mode', String(isDark));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [isDark]);
+
+  useEffect(() => {
+    return initNativeSystemBars(() => isDarkRef.current);
+  }, []);
+
+  useEffect(() => {
+    try {
+      if (session) {
+        window.localStorage.setItem('sihli-session-v1', JSON.stringify(session));
+      } else {
+        window.localStorage.removeItem('sihli-session-v1');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [session]);
+
+  useEffect(() => {
+    if (notificationsEnabled) {
+      requestPhoneNotificationPermission().catch(() => undefined);
+    }
+  }, [notificationsEnabled]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sihli-notifications-enabled-v1', String(notificationsEnabled));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [notificationsEnabled]);
+
+  const toggleDarkMode = useCallback(() => {
+    setIsDark((prev) => !prev);
+  }, []);
+
+  const handleToggleNotificationsEnabled = useCallback(() => {
+    setNotificationsEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        requestPhoneNotificationPermission().catch(() => undefined);
+        setToastMessage('Telefon ve uygulama bildirimleri açıldı.');
+      } else {
+        setToastMessage('Telefon ve kilit ekranı bildirimleri kapatıldı.');
+      }
+      return next;
+    });
+  }, []);
+
+  const [announcements, setAnnouncements] = useState<AnnouncementItem[]>(() =>
+    sortAnnouncementsNewestFirst(INITIAL_ANNOUNCEMENTS)
+  );
+  const [eventApplications, setEventApplications] = useState<EventApplication[]>(
+    INITIAL_EVENT_APPLICATIONS
+  );
+  const [jobApplications, setJobApplications] = useState<JobApplicationRecord[]>(
+    INITIAL_JOB_APPLICATIONS
+  );
+  const [contactMessages, setContactMessages] = useState<ContactMessageRecord[]>(
+    INITIAL_CONTACT_MESSAGES
+  );
+  const [volunteers, setVolunteers] = useState<VolunteerApplication[]>(INITIAL_VOLUNTEERS);
+  const [aidRequests, setAidRequests] = useState<AidRequestRecord[]>(INITIAL_AID_REQUESTS);
+  const [busSchedules, setBusSchedules] = useState<BusScheduleRow[]>(INITIAL_BUS_SCHEDULES);
+  const [dolmusStops, setDolmusStops] = useState<DolmusStopRecord[]>(INITIAL_DOLMUS_STOPS);
+  const [adBanners, setAdBanners] = useState<AdBannerItem[]>(INITIAL_AD_BANNERS);
+  const [posts, setPosts] = useState<CommunityPost[]>(INITIAL_POSTS);
+  const [galleryPhotos, setGalleryPhotos] = useState<GalleryPhoto[]>(INITIAL_GALLERY_PHOTOS);
+  const [lugatEntries, setLugatEntries] = useState<LugatEntry[]>(INITIAL_LUGAT);
+  const [cultureStories, setCultureStories] = useState<CultureStory[]>(CULTURE_STORIES);
+  const [aboutConfig, setAboutConfig] = useState<AboutConfig>(INITIAL_ABOUT_CONFIG);
+  const [importantPhones, setImportantPhones] = useState<ImportantPhone[]>(IMPORTANT_PHONES);
+  const [prayerLocation, setPrayerLocation] = useState<PrayerLocationState>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-prayer-location-v2');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<PrayerLocationState>;
+        if (parsed.province && parsed.district) {
+          return {
+            province: parsed.province,
+            district: parsed.district,
+            updatedAt: parsed.updatedAt || formatTurkishTimestamp(new Date()),
+          };
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return {
+      province: 'Adana',
+      district: 'Pozantı',
+      updatedAt: formatTurkishTimestamp(new Date()),
+    };
+  });
+  const [products, setProducts] = useState<StoreProduct[]>(INITIAL_PRODUCTS);
+  const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
+  const [members, setMembers] = useState<MemberRecord[]>(INITIAL_MEMBERS);
+  const [notifications, setNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
+  const [scheduledNotifications, setScheduledNotifications] = useState<
+    ScheduledNotificationRecord[]
+  >(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-scheduled-notifications-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as ScheduledNotificationRecord[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [youtubeConfig, setYoutubeConfig] = useState<YouTubeConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-youtube-config-v2');
+      if (saved) {
+        return { ...DEFAULT_YOUTUBE_CONFIG, ...JSON.parse(saved) };
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return DEFAULT_YOUTUBE_CONFIG;
+  });
+  const [socialMedia, setSocialMedia] = useState<SocialMediaConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-social-media-v1');
+      if (saved) {
+        return { ...DEFAULT_SOCIAL_MEDIA_CONFIG, ...JSON.parse(saved) };
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return DEFAULT_SOCIAL_MEDIA_CONFIG;
+  });
+  const [boardMembers, setBoardMembers] = useState<BoardMember[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-board-members-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as BoardMember[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return BOARD_MEMBERS.map((b, i) => ({ ...b, id: b.id || `bm-${i + 1}` }));
+  });
+  const [bankTransferInfo, setBankTransferInfo] = useState<BankTransferConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-bank-transfer-v1');
+      if (saved) {
+        return { ...ASSOCIATION_BANK_INFO, ...JSON.parse(saved) };
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return ASSOCIATION_BANK_INFO;
+  });
+  const [blockedUsers, setBlockedUsers] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-blocked-users-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as string[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
+  const [reports, setReports] = useState<ReportRecord[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-reports-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as ReportRecord[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
+
+  const [selectedAnnouncement, setSelectedAnnouncement] = useState<AnnouncementItem | null>(null);
+  const [selectedSponsor, setSelectedSponsor] = useState<AdBannerItem | null>(null);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createDefaultMode, setCreateDefaultMode] = useState<SheetMode>('post');
+  const [createPhotoOnly, setCreatePhotoOnly] = useState(false);
+  const [searchModalOpen, setSearchModalOpen] = useState(false);
+  const [cartModalOpen, setCartModalOpen] = useState(false);
+  const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const dispatchedNotifIdsRef = useRef<Set<string>>(
+    new Set(INITIAL_NOTIFICATIONS.map((n) => n.id))
+  );
+  const pendingNotificationTabRef = useRef<NavTab | null>(null);
+
+  // Dispatch every newly pushed notification to phone notification shade & lock screen
+  useEffect(() => {
+    const unseen = notifications.filter((n) => !dispatchedNotifIdsRef.current.has(n.id));
+    if (unseen.length === 0) return;
+
+    for (const item of unseen) {
+      dispatchedNotifIdsRef.current.add(item.id);
+
+      const isTargetedToOther = (() => {
+        if (!session) return false;
+        if (item.targetTab === 'dashboard' && session.role !== 'admin') return true;
+        if (!item.recipientPhone && !item.recipientMemberId) return false;
+        const recDigits = (item.recipientPhone || '').replace(/\D/g, '');
+        const sesDigits = session.phone.replace(/\D/g, '');
+        return Boolean(recDigits && sesDigits && recDigits !== sesDigits);
+      })();
+
+      if (notificationsEnabled && !isTargetedToOther) {
+        dispatchPhoneNotification({
+          id: item.id,
+          title: item.title,
+          body: item.detail,
+          targetTab: item.targetTab,
+        }).catch(() => undefined);
+      }
+    }
+  }, [notifications, session, notificationsEnabled]);
+
+  // Persist & sync scheduled notifications with Service Worker and Android AlarmManager
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'sihli-scheduled-notifications-v1',
+        JSON.stringify(scheduledNotifications)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    syncScheduledNotificationsWithDevice(
+      notificationsEnabled ? scheduledNotifications : []
+    ).catch(() => undefined);
+  }, [scheduledNotifications, notificationsEnabled]);
+
+  // Background ticker to deliver scheduled notifications when due
+  useEffect(() => {
+    const checkDue = () => {
+      const now = Date.now();
+      const due = scheduledNotifications.filter((item) => {
+        if (item.status !== 'Bekliyor') return false;
+        const ts = Date.parse(item.scheduledForIso);
+        return Number.isFinite(ts) && ts <= now;
+      });
+      if (due.length === 0) return;
+
+      const sentLabel = formatTurkishTimestamp(new Date());
+      const dueIds = new Set(due.map((d) => d.id));
+
+      setScheduledNotifications((prev) =>
+        prev.map((item) =>
+          dueIds.has(item.id)
+            ? { ...item, status: 'Gönderildi', sentAt: sentLabel }
+            : item
+        )
+      );
+
+      setNotifications((prev) => [
+        ...due.map((d) => ({
+          id: `not-sched-${d.id}`,
+          title: d.title,
+          detail: d.detail,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: d.targetTab,
+        })),
+        ...prev,
+      ]);
+
+      setToastMessage(`Zamanlanmış bildirim yayınlandı: ${due[0].title}`);
+    };
+
+    checkDue();
+    const timer = window.setInterval(checkDue, 8000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') checkDue();
+    };
+    window.addEventListener('focus', checkDue);
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkDue);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [scheduledNotifications]);
+
+  useEffect(() => {
+    if (!session) return;
+    const handleShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchModalOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [session]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToastMessage(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
+
+  const handleNavigate = useCallback(
+    (tab: NavTab, serviceTab?: ServicePanelTab) => {
+      if (tab === 'dashboard' && session?.role !== 'admin') {
+        showToast('Bu alana yalnızca Dernek Yöneticisi erişebilir.');
+        return;
+      }
+      if (tab === 'reservations') {
+        setActiveTab('services');
+        setActiveServiceTab('reservations');
+        setServiceViewMode('detail');
+      } else {
+        setActiveTab(tab);
+        if (tab === 'services') {
+          if (serviceTab) {
+            setActiveServiceTab(serviceTab);
+            setServiceViewMode('detail');
+          } else {
+            setServiceViewMode('menu');
+          }
+        }
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [session?.role, showToast]
+  );
+
+  const handleOpenPhotoShare = useCallback(() => {
+    setCreateDefaultMode('post');
+    setCreatePhotoOnly(true);
+    setCreateModalOpen(true);
+  }, []);
+
+  const handleOpenSubmission = useCallback((mode: 'wedding' | 'job' | 'volunteer') => {
+    setCreateDefaultMode(mode);
+    setCreatePhotoOnly(false);
+    setCreateModalOpen(true);
+  }, []);
+
+  const handleLoginSuccess = useCallback(
+    (newSession: UserSession, targetTab?: 'home' | 'dashboard') => {
+      const formattedFullName = formatPersonName(newSession.fullName);
+      setSession({
+        ...newSession,
+        fullName: formattedFullName,
+        firstName: newSession.firstName ? formatPersonName(newSession.firstName) : undefined,
+        lastName: newSession.lastName ? formatPersonName(newSession.lastName) : undefined,
+      });
+      const queuedTab = pendingNotificationTabRef.current;
+      pendingNotificationTabRef.current = null;
+      const resolvedTab =
+        queuedTab && !(queuedTab === 'dashboard' && newSession.role !== 'admin')
+          ? queuedTab === 'reservations'
+            ? 'services'
+            : queuedTab
+          : newSession.role === 'admin'
+            ? targetTab || 'dashboard'
+            : 'home';
+      if (queuedTab === 'reservations') {
+        setActiveServiceTab('reservations');
+        setServiceViewMode('detail');
+      }
+      setActiveTab(resolvedTab);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
+
+  const handleRegisterMember = useCallback(
+    (payload: {
+      firstName: string;
+      lastName: string;
+      fullName: string;
+      phone: string;
+      password: string;
+      villageAddress: string;
+      adanaAddress: string;
+      avatar?: string;
+    }) => {
+      const firstName = formatPersonName(payload.firstName);
+      const lastName = formatPersonName(payload.lastName);
+      const fullName = formatPersonName(payload.fullName) || `${firstName} ${lastName}`.trim();
+      const newMember: MemberRecord = {
+        id: `mem-${Date.now()}`,
+        fullName,
+        firstName,
+        lastName,
+        phone: payload.phone,
+        password: payload.password,
+        neighborhood: payload.villageAddress,
+        villageAddress: payload.villageAddress,
+        adanaAddress: payload.adanaAddress,
+        role: 'Üye',
+        status: 'Onay Bekliyor',
+        joinedDate: '30 Kasım 2026',
+        avatar: payload.avatar,
+      };
+      setMembers((prev) => [newMember, ...prev]);
+      showToast('Üyelik başvurunuz alındı. Hoşgeldiniz!');
+    },
+    [showToast]
+  );
+
+  const handleUpdateAvatar = useCallback(
+    (avatarDataUrl: string) => {
+      setSession((prev) => {
+        if (!prev) return prev;
+        setMembers((memPrev) =>
+          memPrev.map((m) =>
+            m.fullName.toLowerCase() === prev.fullName.toLowerCase()
+              ? { ...m, avatar: avatarDataUrl }
+              : m
+          )
+        );
+        return { ...prev, avatar: avatarDataUrl };
+      });
+      showToast('Profil fotoğrafınız güncellendi.');
+    },
+    [showToast]
+  );
+
+  const handleLogout = useCallback(() => {
+    setSession(null);
+    setActiveTab('home');
+    setSearchModalOpen(false);
+    setCartModalOpen(false);
+    setNotificationsModalOpen(false);
+    setSelectedSponsor(null);
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sihli-board-members-v1', JSON.stringify(boardMembers));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [boardMembers]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sihli-bank-transfer-v1', JSON.stringify(bankTransferInfo));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [bankTransferInfo]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sihli-blocked-users-v1', JSON.stringify(blockedUsers));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [blockedUsers]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sihli-reports-v1', JSON.stringify(reports));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [reports]);
+
+  const handleUpdatePassword = useCallback(
+    (currentPass: string, newPass: string): { ok: boolean; message: string } => {
+      if (!session) return { ok: false, message: 'Aktif oturum bulunamadı.' };
+      const sDigits = session.phone.replace(/\D/g, '');
+      const matchedMember = members.find(
+        (m) =>
+          (sDigits && m.phone.replace(/\D/g, '') === sDigits) ||
+          m.fullName.toLowerCase() === session.fullName.toLowerCase()
+      );
+      const expectedPass =
+        matchedMember?.password || (session.role === 'admin' ? 'sihli2026' : '123456');
+      const isValidCurrent =
+        currentPass === expectedPass || (session.role === 'admin' && currentPass === 'sihli2026');
+      if (!isValidCurrent) {
+        return { ok: false, message: 'Mevcut şifreniz hatalı. Lütfen kontrol edin.' };
+      }
+      if (newPass.trim().length < 4) {
+        return { ok: false, message: 'Yeni şifre en az 4 karakter olmalıdır.' };
+      }
+      if (matchedMember) {
+        setMembers((prev) =>
+          prev.map((m) => (m.id === matchedMember.id ? { ...m, password: newPass } : m))
+        );
+      }
+      showToast('Şifreniz başarıyla güncellendi.');
+      return { ok: true, message: 'Şifreniz başarıyla güncellendi.' };
+    },
+    [members, session, showToast]
+  );
+
+  const handleDeleteAccount = useCallback(() => {
+    if (!session) return;
+    const sDigits = session.phone.replace(/\D/g, '');
+    setMembers((prev) =>
+      prev.filter(
+        (m) =>
+          !(
+            (sDigits && m.phone.replace(/\D/g, '') === sDigits) ||
+            m.fullName.toLowerCase() === session.fullName.toLowerCase()
+          )
+      )
+    );
+    handleLogout();
+    showToast('Hesabınız ve kişisel profil kaydınız kalıcı olarak silindi.');
+  }, [handleLogout, session, showToast]);
+
+  const handleAddBoardMember = useCallback(
+    (member: Omit<BoardMember, 'id'>) => {
+      const entry: BoardMember = { ...member, id: `bm-${Date.now()}` };
+      setBoardMembers((prev) => [...prev, entry]);
+      showToast(`${member.name} yönetim kuruluna eklendi.`);
+    },
+    [showToast]
+  );
+
+  const handleUpdateBoardMember = useCallback(
+    (updated: BoardMember) => {
+      const key = updated.id || updated.name;
+      setBoardMembers((prev) =>
+        prev.map((b) => ((b.id || b.name) === key ? { ...b, ...updated } : b))
+      );
+      showToast(`${updated.name} yönetici bilgileri güncellendi.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteBoardMember = useCallback(
+    (idOrName: string) => {
+      setBoardMembers((prev) => prev.filter((b) => (b.id || b.name) !== idOrName));
+      showToast('Yönetici kaydı silindi.');
+    },
+    [showToast]
+  );
+
+  const handleUpdateBankTransferInfo = useCallback(
+    (next: BankTransferConfig) => {
+      setBankTransferInfo(next);
+      showToast('Havale / EFT banka hesap bilgileri güncellendi.');
+    },
+    [showToast]
+  );
+
+  const handleBlockUser = useCallback(
+    (authorName: string) => {
+      const clean = authorName.trim();
+      if (!clean) return;
+      setBlockedUsers((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+      showToast(`${clean} engellendi. Paylaşımları ve yorumları artık gizlenecek.`);
+    },
+    [showToast]
+  );
+
+  const handleUnblockUser = useCallback(
+    (authorName: string) => {
+      setBlockedUsers((prev) => prev.filter((name) => name !== authorName));
+      showToast(`${authorName} engeli kaldırıldı.`);
+    },
+    [showToast]
+  );
+
+  const handleReportContent = useCallback(
+    (payload: {
+      targetType: 'post' | 'comment';
+      targetId: string;
+      postId?: string;
+      targetAuthor: string;
+      targetContent: string;
+      reason: string;
+    }) => {
+      const record: ReportRecord = {
+        id: `rep-${Date.now()}`,
+        ...payload,
+        reportedBy: session?.fullName || 'Üye',
+        createdAt: formatTurkishTimestamp(new Date()),
+        status: 'İnceleniyor',
+      };
+      setReports((prev) => [record, ...prev]);
+      showToast('Şikayetiniz yönetici incelemesine iletildi.');
+    },
+    [session, showToast]
+  );
+
+  const handleResolveReport = useCallback(
+    (reportId: string) => {
+      setReports((prev) =>
+        prev.map((r) => (r.id === reportId ? { ...r, status: 'Çözüldü' } : r))
+      );
+      showToast('Şikayet kaydı çözüldü olarak işaretlendi.');
+    },
+    [showToast]
+  );
+
+  const handleDeleteReport = useCallback(
+    (reportId: string) => {
+      setReports((prev) => prev.filter((r) => r.id !== reportId));
+      showToast('Şikayet kaydı kaldırıldı.');
+    },
+    [showToast]
+  );
+
+  const handleUpdateYouTubeConfig = useCallback(
+    (next: YouTubeConfig) => {
+      setYoutubeConfig(next);
+      try {
+        window.localStorage.setItem('sihli-youtube-config-v2', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      if (!next.channelUrl && !next.videoUrl) {
+        showToast('YouTube kanal ve video bağlantıları kaldırıldı.');
+      } else {
+        showToast('YouTube kanal ve video önizlemesi güncellendi.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleAddProduct = useCallback(
+    (product: Omit<StoreProduct, 'id'>) => {
+      const entry: StoreProduct = {
+        ...product,
+        id: `prod-${Date.now()}`,
+      };
+      setProducts((prev) => [entry, ...prev]);
+      showToast(`${product.name} Store’a eklendi.`);
+    },
+    [showToast]
+  );
+
+  const handleUpdateProduct = useCallback(
+    (updated: StoreProduct) => {
+      setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      setCart((prev) =>
+        prev.map((item) => {
+          if (item.product.id !== updated.id) return item;
+          const validSize =
+            updated.sizes && updated.sizes.length > 0
+              ? item.selectedSize && updated.sizes.includes(item.selectedSize)
+                ? item.selectedSize
+                : updated.sizes[0]
+              : undefined;
+          return { ...item, product: updated, selectedSize: validSize };
+        })
+      );
+      showToast(`${updated.name} bilgileri güncellendi.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteProduct = useCallback(
+    (productId: string) => {
+      setProducts((prev) => prev.filter((p) => p.id !== productId));
+      setCart((prev) => prev.filter((c) => c.product.id !== productId));
+      showToast('Ürün Store’dan kaldırıldı.');
+    },
+    [showToast]
+  );
+
+  const handleToggleProductStock = useCallback(
+    (productId: string) => {
+      setProducts((prev) =>
+        prev.map((p) => (p.id === productId ? { ...p, inStock: !p.inStock } : p))
+      );
+      showToast('Ürün stok durumu güncellendi.');
+    },
+    [showToast]
+  );
+
+  const handleUpdatePrayerLocation = useCallback(
+    (province: string, district: string) => {
+      const next: PrayerLocationState = {
+        province,
+        district,
+        updatedAt: formatTurkishTimestamp(new Date()),
+      };
+      setPrayerLocation(next);
+      try {
+        window.localStorage.setItem('sihli-prayer-location-v2', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      showToast(`${province} / ${district} namaz vakitleri güncellendi.`);
+    },
+    [showToast]
+  );
+
+  const handleAddToCart = useCallback(
+    (product: StoreProduct, size?: string) => {
+      if (!product.inStock) {
+        showToast(`${product.name} şu anda stokta yok.`);
+        return;
+      }
+      const resolvedSize =
+        size ?? (product.sizes?.includes('M') ? 'M' : product.sizes?.[0]);
+      setCart((prev) => {
+        const existing = prev.find(
+          (i) =>
+            i.product.id === product.id &&
+            (i.selectedSize ?? '') === (resolvedSize ?? '')
+        );
+        if (existing) {
+          return prev.map((i) =>
+            i.product.id === product.id &&
+            (i.selectedSize ?? '') === (resolvedSize ?? '')
+              ? { ...i, quantity: i.quantity + 1 }
+              : i
+          );
+        }
+        return [...prev, { product, quantity: 1, selectedSize: resolvedSize }];
+      });
+      showToast(
+        `${product.name}${resolvedSize ? ` (${resolvedSize})` : ''} sepete eklendi.`
+      );
+    },
+    [showToast]
+  );
+
+  const handleUpdateCartQty = useCallback(
+    (productId: string, delta: number, size?: string) => {
+      setCart((prev) =>
+        prev
+          .map((item) => {
+            const matches =
+              item.product.id === productId &&
+              (size === undefined || (item.selectedSize ?? '') === (size ?? ''));
+            return matches ? { ...item, quantity: item.quantity + delta } : item;
+          })
+          .filter((item) => item.quantity > 0)
+      );
+    },
+    []
+  );
+
+  const handleCheckout = useCallback(
+    (payload: {
+      paymentMethod: PaymentMethod;
+      deliveryLocation: string;
+      transferReference?: string;
+    }) => {
+      if (cart.length === 0 || !session) return;
+      const totalAmount = cart.reduce((sum, i) => sum + i.product.price * i.quantity, 0);
+      const itemsSummary = cart
+        .map(
+          (i) =>
+            `${i.quantity}× ${i.product.name}${
+              i.selectedSize ? ` (${i.selectedSize})` : ''
+            }`
+        )
+        .join(', ');
+      const isTransfer = payload.paymentMethod === 'Havale / EFT';
+      const newOrder: OrderRecord = {
+        id: `ORD-${Math.floor(2412 + Math.random() * 500)}`,
+        customerName: session.fullName,
+        customerPhone: session.phone,
+        itemsSummary,
+        totalAmount,
+        paymentMethod: payload.paymentMethod,
+        paymentVerified: !isTransfer,
+        transferReference: payload.transferReference,
+        deliveryLocation: payload.deliveryLocation,
+        status: isTransfer ? 'Havale/EFT Onayı Bekliyor' : 'Onaylandı & Hazırlanıyor',
+        date: '30 Kasım 2026',
+      };
+      setOrders((prev) => [newOrder, ...prev]);
+      setNotifications((prev) => [
+        {
+          id: `not-${Date.now()}`,
+          title: isTransfer
+            ? `Havale/EFT Siparişi Alındı (${newOrder.id})`
+            : `Siparişiniz Onaya İletildi (${newOrder.id})`,
+          detail: isTransfer
+            ? `${totalAmount} TL tutarındaki Havale/EFT ödemeniz yönetici kontrolü sonrası hazırlanacaktır. Teslimat: ${payload.deliveryLocation}`
+            : `${totalAmount} TL tutarındaki siparişiniz elden nakit ödeme ile teslimat sırasına alındı.`,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'profile',
+          recipientPhone: session.phone,
+        },
+        ...prev,
+      ]);
+      setCart([]);
+      setCartModalOpen(false);
+      showToast(
+        isTransfer
+          ? `${newOrder.id} alındı · Havale/EFT onayı bekleniyor.`
+          : `${newOrder.id} alındı · Hazırlanıyor.`
+      );
+    },
+    [cart, session, showToast]
+  );
+
+  const handleClearCart = useCallback(() => {
+    setCart([]);
+    setCartModalOpen(false);
+    showToast('Sepet iptal edildi.');
+  }, [showToast]);
+
+  const handleToggleLike = useCallback((postId: string) => {
+    setPosts((prev) =>
+      prev.map((post) =>
+        post.id === postId
+          ? {
+              ...post,
+              likedByMe: !post.likedByMe,
+              likes: post.likedByMe ? post.likes - 1 : post.likes + 1,
+            }
+          : post
+      )
+    );
+  }, []);
+
+  const handleAddComment = useCallback(
+    (postId: string, text: string) => {
+      const author = session?.fullName || 'Üye';
+      setPosts((prev) =>
+        prev.map((post) =>
+          post.id === postId
+            ? {
+                ...post,
+                comments: [
+                  ...post.comments,
+                  {
+                    id: `c-${Date.now()}`,
+                    authorName: author,
+                    text,
+                    timeAgo: 'Şimdi',
+                    isOwn: true,
+                  },
+                ],
+              }
+            : post
+        )
+      );
+      showToast('Yorumunuz eklendi.');
+    },
+    [session, showToast]
+  );
+
+  const handleEditComment = useCallback(
+    (postId: string, commentId: string, newText: string) => {
+      const trimmed = newText.trim();
+      if (!trimmed) return;
+      setPosts((prev) =>
+        prev.map((post) =>
+          post.id === postId
+            ? {
+                ...post,
+                comments: post.comments.map((c) =>
+                  c.id === commentId ? { ...c, text: trimmed, edited: true } : c
+                ),
+              }
+            : post
+        )
+      );
+      showToast('Yorum güncellendi.');
+    },
+    [showToast]
+  );
+
+  const handleDeleteComment = useCallback(
+    (postId: string, commentId: string) => {
+      setPosts((prev) =>
+        prev.map((post) =>
+          post.id === postId
+            ? {
+                ...post,
+                comments: post.comments.filter((c) => c.id !== commentId),
+              }
+            : post
+        )
+      );
+      showToast('Yorum silindi.');
+    },
+    [showToast]
+  );
+
+  const handleDeletePost = useCallback(
+    (postId: string) => {
+      setPosts((prev) => prev.filter((p) => p.id !== postId));
+      showToast('Paylaşım silindi.');
+    },
+    [showToast]
+  );
+
+  const handlePublishPost = useCallback(
+    (content: string, location: string, image?: string) => {
+      const author = session?.fullName || 'Üye';
+      const isAdminUser = session?.role === 'admin';
+      const newPost: CommunityPost = {
+        id: `post-${Date.now()}`,
+        authorName: author,
+        authorLocation: location,
+        authorAvatar: session?.avatar || MEMBER_AVATAR_IMAGE,
+        isOwn: true,
+        content,
+        image,
+        createdAt: 'Şimdi',
+        likes: 0,
+        likedByMe: false,
+        comments: [],
+        approvalStatus: isAdminUser ? 'approved' : 'pending',
+      };
+      setPosts((prev) => [newPost, ...prev]);
+      handleNavigate('services', 'community');
+      showToast(
+        isAdminUser
+          ? 'Fotoğrafınız topluluk akışında paylaşıldı.'
+          : 'Paylaşımınız yönetici onayına gönderildi. Onay sonrası akışta yayınlanacaktır.'
+      );
+    },
+    [session, handleNavigate, showToast]
+  );
+
+  const handleApprovePost = useCallback(
+    (postId: string) => {
+      setPosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, approvalStatus: 'approved' } : p))
+      );
+      showToast('Paylaşım onaylandı ve topluluk akışında yayınlandı.');
+    },
+    [showToast]
+  );
+
+  const handleRejectPost = useCallback(
+    (postId: string) => {
+      setPosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, approvalStatus: 'rejected' } : p))
+      );
+      showToast('Paylaşım yayından kaldırıldı / reddedildi.');
+    },
+    [showToast]
+  );
+
+  const handleSubmitWeddingRequest = useCallback(
+    (payload: {
+      title: string;
+      dateLabel: string;
+      timeLabel: string;
+      location: string;
+      contactName: string;
+      contactPhone: string;
+      description: string;
+    }) => {
+      const newWedding: AnnouncementItem = {
+        id: `ann-dugun-${Date.now()}`,
+        category: 'dugun',
+        title: payload.title,
+        summary: `${payload.dateLabel} · ${payload.location}`,
+        description: payload.description,
+        dateLabel: payload.dateLabel,
+        timeLabel: payload.timeLabel,
+        location: payload.location,
+        contactName: payload.contactName,
+        contactPhone: payload.contactPhone,
+        submittedBy: session?.fullName || 'Üye',
+        approvalStatus: 'pending',
+        published: false,
+        createdAt: 'Şimdi',
+        createdTimestamp: Date.now(),
+      };
+      setAnnouncements((prev) => sortAnnouncementsNewestFirst([newWedding, ...prev]));
+      showToast('Düğün tarihi yönetici onayına gönderildi.');
+    },
+    [session, showToast]
+  );
+
+  const handleSubmitJobProposal = useCallback(
+    (payload: {
+      title: string;
+      companyName: string;
+      contactName: string;
+      contactPhone: string;
+      location: string;
+      employmentType: string;
+      description: string;
+    }) => {
+      const newJob: AnnouncementItem = {
+        id: `ann-is-${Date.now()}`,
+        category: 'is',
+        title: payload.title,
+        companyName: payload.companyName,
+        summary: `${payload.employmentType} · ${payload.location}`,
+        description: payload.description,
+        dateLabel: '30 Kasım 2026',
+        location: payload.location,
+        mapQuery: payload.location,
+        employmentType: payload.employmentType,
+        contactName: payload.contactName,
+        contactPhone: payload.contactPhone,
+        submittedBy: session?.fullName || 'Üye',
+        approvalStatus: 'pending',
+        published: false,
+        createdAt: 'Şimdi',
+        createdTimestamp: Date.now(),
+      };
+      setAnnouncements((prev) => sortAnnouncementsNewestFirst([newJob, ...prev]));
+      showToast('İş ilanı yönetici onayına gönderildi.');
+    },
+    [session, showToast]
+  );
+
+  const handleSubmitVolunteer = useCallback(
+    (payload: { skillArea: string; note: string }) => {
+      const newVol: VolunteerApplication = {
+        id: `vol-${Date.now()}`,
+        fullName: session?.fullName || 'Üye',
+        phone: session?.phone || '-',
+        neighborhood: session?.neighborhood || 'Şıhlı',
+        skillArea: payload.skillArea,
+        note: payload.note,
+        status: 'Bekliyor',
+        dateLabel: '30 Kasım 2026',
+      };
+      setVolunteers((prev) => [newVol, ...prev]);
+      showToast('Gönüllülük başvurunuz yönetici paneline iletildi.');
+    },
+    [session, showToast]
+  );
+
+  const handleSubmitEventApplication = useCallback(
+    (eventId: string, answers: { question: string; answer: string }[]) => {
+      const ev = announcements.find((a) => a.id === eventId);
+      if (!ev || !session) return;
+      const newApp: EventApplication = {
+        id: `eapp-${Date.now()}`,
+        eventId,
+        eventTitle: ev.title,
+        applicantName: session.fullName,
+        applicantPhone: session.phone,
+        answers,
+        status: 'pending',
+        submittedAt: 'Şimdi',
+      };
+      setEventApplications((prev) => [newApp, ...prev]);
+      showToast('Etkinlik başvuru sorularınız yönetici onayına gönderildi.');
+    },
+    [announcements, session, showToast]
+  );
+
+  const handleDecideEventApplication = useCallback(
+    (appId: string, decision: 'approved' | 'rejected' | 'pending') => {
+      const target = eventApplications.find((a) => a.id === appId);
+      if (!target) return;
+
+      if (decision === 'approved') {
+        const ev = announcements.find((a) => a.id === target.eventId);
+        const limit = ev?.capacityLimit ?? 70;
+        const alreadyApproved = eventApplications.filter(
+          (a) => a.eventId === target.eventId && a.status === 'approved'
+        ).length;
+        if (alreadyApproved >= limit) {
+          showToast(`Kontenjan dolu (${limit}/${limit}). Yeni onay için mevcut bir kaydı reddedin.`);
+          return;
+        }
+      }
+
+      setEventApplications((prev) =>
+        prev.map((a) => (a.id === appId ? { ...a, status: decision } : a))
+      );
+
+      if (decision === 'pending') {
+        showToast(`${target.applicantName} başvurusu tekrar incelemeye alındı.`);
+        return;
+      }
+
+      setNotifications((prev) => [
+        {
+          id: `not-${Date.now()}`,
+          title:
+            decision === 'approved'
+              ? 'Etkinlik Başvurunuz Kabul Edildi'
+              : 'Etkinlik Başvurunuz Reddedildi',
+          detail: `${target.eventTitle} başvurunuz yönetici tarafından ${
+            decision === 'approved' ? 'onaylandı' : 'reddedildi'
+          }.`,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'profile',
+          recipientPhone: target.applicantPhone,
+        },
+        ...prev,
+      ]);
+
+      showToast(
+        decision === 'approved'
+          ? `${target.applicantName} etkinliğe kabul edildi.`
+          : `${target.applicantName} başvurusu reddedildi.`
+      );
+    },
+    [eventApplications, announcements, showToast]
+  );
+
+  const handleDecideVolunteer = useCallback(
+    (volId: string, status: 'Onaylandı' | 'Reddedildi' | 'Bekliyor') => {
+      setVolunteers((prev) =>
+        prev.map((v) => (v.id === volId ? { ...v, status } : v))
+      );
+      showToast(
+        status === 'Bekliyor'
+          ? 'Gönüllü başvurusu beklemeye geri alındı.'
+          : `Gönüllü başvurusu ${status.toLowerCase()}.`
+      );
+    },
+    [showToast]
+  );
+
+  const handleSubmitJobApplication = useCallback(
+    (payload: {
+      jobId: string;
+      jobTitle: string;
+      companyName: string;
+      applicantPhone: string;
+      note: string;
+    }) => {
+      const entry: JobApplicationRecord = {
+        id: `japp-${Date.now()}`,
+        jobId: payload.jobId,
+        jobTitle: payload.jobTitle,
+        companyName: payload.companyName,
+        applicantName: session?.fullName || 'Üye',
+        applicantPhone: payload.applicantPhone,
+        note: payload.note,
+        status: 'Değerlendiriliyor',
+        dateLabel: '30 Kasım 2026',
+      };
+      setJobApplications((prev) => [entry, ...prev]);
+      showToast('İş ilanı başvurunuz yönetime ve firmaya iletildi.');
+    },
+    [session, showToast]
+  );
+
+  const handleDecideJobApplication = useCallback(
+    (appId: string, status: 'Onaylandı' | 'Reddedildi' | 'Değerlendiriliyor') => {
+      setJobApplications((prev) =>
+        prev.map((j) => (j.id === appId ? { ...j, status } : j))
+      );
+      showToast(
+        status === 'Değerlendiriliyor'
+          ? 'İlan başvurusu değerlendirmeye geri alındı.'
+          : `İlan başvurusu ${status.toLowerCase()}.`
+      );
+    },
+    [showToast]
+  );
+
+  const handleSubmitContactMessage = useCallback(
+    (payload: {
+      senderName: string;
+      senderPhone: string;
+      subject: string;
+      message: string;
+    }) => {
+      const entry: ContactMessageRecord = {
+        id: `cnt-${Date.now()}`,
+        senderName: payload.senderName,
+        senderPhone: payload.senderPhone,
+        subject: payload.subject,
+        message: payload.message,
+        status: 'Yeni',
+        dateLabel: '30 Kasım 2026',
+      };
+      setContactMessages((prev) => [entry, ...prev]);
+      showToast('İletişim mesajınız yönetim kuruluna iletildi.');
+    },
+    [showToast]
+  );
+
+  const handleMarkContactReplied = useCallback(
+    (msgId: string) => {
+      setContactMessages((prev) =>
+        prev.map((c) => (c.id === msgId ? { ...c, status: 'Yanıtlandı' } : c))
+      );
+      showToast('İletişim mesajı yanıtlandı olarak işaretlendi.');
+    },
+    [showToast]
+  );
+
+  const handleRevertContactReplied = useCallback(
+    (msgId: string) => {
+      setContactMessages((prev) =>
+        prev.map((c) => (c.id === msgId ? { ...c, status: 'Yeni' } : c))
+      );
+      showToast('İletişim mesajı durumu Yeni olarak geri alındı.');
+    },
+    [showToast]
+  );
+
+  const handleSubmitAidRequest = useCallback(
+    (payload: {
+      category: string;
+      title: string;
+      detail: string;
+      applicantPhone: string;
+    }) => {
+      const entry: AidRequestRecord = {
+        id: `aid-${Date.now()}`,
+        applicantName: session?.fullName || 'Üye',
+        applicantPhone: payload.applicantPhone,
+        category: payload.category,
+        title: payload.title,
+        detail: payload.detail,
+        status: 'İnceleniyor',
+        dateLabel: '30 Kasım 2026',
+      };
+      setAidRequests((prev) => [entry, ...prev]);
+      showToast('Yardım talebiniz gizlilikle yönetime iletildi.');
+    },
+    [session, showToast]
+  );
+
+  const handleDecideAidRequest = useCallback(
+    (
+      reqId: string,
+      status: 'Onaylandı' | 'Tamamlandı' | 'Reddedildi' | 'İnceleniyor'
+    ) => {
+      setAidRequests((prev) =>
+        prev.map((a) => (a.id === reqId ? { ...a, status } : a))
+      );
+      showToast(`Yardım talebi durumu: ${status}`);
+    },
+    [showToast]
+  );
+
+  const buildReplyEntry = useCallback(
+    (text: string): FormReplyMessage => {
+      const isAdminUser = session?.role === 'admin';
+      return {
+        id: `rep-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        senderRole: isAdminUser ? 'admin' : 'member',
+        senderName: isAdminUser ? 'Dernek Yönetimi' : session?.fullName || 'Üye',
+        text: text.trim(),
+        createdAt: formatTurkishTimestamp(new Date()),
+      };
+    },
+    [session]
+  );
+
+  const handleReplyContactMessage = useCallback(
+    (msgId: string, text: string) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      const entry = buildReplyEntry(cleaned);
+      const target = contactMessages.find((c) => c.id === msgId);
+      setContactMessages((prev) =>
+        prev.map((c) =>
+          c.id === msgId
+            ? {
+                ...c,
+                status: entry.senderRole === 'admin' ? 'Yanıtlandı' : c.status,
+                replies: [...(c.replies || []), entry],
+              }
+            : c
+        )
+      );
+      if (entry.senderRole === 'admin' && target) {
+        setNotifications((prev) => [
+          {
+            id: `not-cnt-${Date.now()}`,
+            title: `İletişim Mesajınıza Yanıt Var: ${target.subject}`,
+            detail: cleaned,
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab: 'services',
+            recipientPhone: target.senderPhone,
+          },
+          ...prev,
+        ]);
+      }
+      showToast(
+        entry.senderRole === 'admin'
+          ? 'Yanıtınız üyeye iletildi.'
+          : 'Yanıtınız yönetime iletildi.'
+      );
+    },
+    [buildReplyEntry, contactMessages, showToast]
+  );
+
+  const handleReplyAidRequest = useCallback(
+    (reqId: string, text: string) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      const entry = buildReplyEntry(cleaned);
+      const target = aidRequests.find((r) => r.id === reqId);
+      setAidRequests((prev) =>
+        prev.map((r) =>
+          r.id === reqId ? { ...r, replies: [...(r.replies || []), entry] } : r
+        )
+      );
+      if (entry.senderRole === 'admin' && target) {
+        setNotifications((prev) => [
+          {
+            id: `not-aid-${Date.now()}`,
+            title: `Yardım Talebinize Yanıt: ${target.title}`,
+            detail: cleaned,
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab: 'services',
+            recipientPhone: target.applicantPhone,
+          },
+          ...prev,
+        ]);
+      }
+      showToast(
+        entry.senderRole === 'admin'
+          ? 'Yardım talebi yanıtınız üyeye iletildi.'
+          : 'Yanıtınız yönetime iletildi.'
+      );
+    },
+    [aidRequests, buildReplyEntry, showToast]
+  );
+
+  const handleReplyVolunteer = useCallback(
+    (volId: string, text: string) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      const entry = buildReplyEntry(cleaned);
+      const target = volunteers.find((v) => v.id === volId);
+      setVolunteers((prev) =>
+        prev.map((v) =>
+          v.id === volId ? { ...v, replies: [...(v.replies || []), entry] } : v
+        )
+      );
+      if (entry.senderRole === 'admin' && target) {
+        setNotifications((prev) => [
+          {
+            id: `not-vol-${Date.now()}`,
+            title: `Gönüllülük Başvurunuza Yanıt: ${target.skillArea}`,
+            detail: cleaned,
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab: 'services',
+            recipientPhone: target.phone,
+          },
+          ...prev,
+        ]);
+      }
+      showToast(
+        entry.senderRole === 'admin'
+          ? 'Yanıtınız gönüllü adayına iletildi.'
+          : 'Yanıtınız yönetime iletildi.'
+      );
+    },
+    [buildReplyEntry, showToast, volunteers]
+  );
+
+  const handleReplyJobApplication = useCallback(
+    (appId: string, text: string) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      const entry = buildReplyEntry(cleaned);
+      const target = jobApplications.find((j) => j.id === appId);
+      setJobApplications((prev) =>
+        prev.map((j) =>
+          j.id === appId ? { ...j, replies: [...(j.replies || []), entry] } : j
+        )
+      );
+      if (entry.senderRole === 'admin' && target) {
+        setNotifications((prev) => [
+          {
+            id: `not-japp-${Date.now()}`,
+            title: `İş Başvurunuza Yanıt: ${target.jobTitle}`,
+            detail: cleaned,
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab: 'services',
+            recipientPhone: target.applicantPhone,
+          },
+          ...prev,
+        ]);
+      }
+      showToast(
+        entry.senderRole === 'admin'
+          ? 'Yanıtınız başvuru sahibine iletildi.'
+          : 'Yanıtınız yönetime iletildi.'
+      );
+    },
+    [buildReplyEntry, jobApplications, showToast]
+  );
+
+  const handleReplyAnnouncement = useCallback(
+    (annId: string, text: string) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      const entry = buildReplyEntry(cleaned);
+      const target = announcements.find((a) => a.id === annId);
+      setAnnouncements((prev) =>
+        prev.map((a) =>
+          a.id === annId ? { ...a, replies: [...(a.replies || []), entry] } : a
+        )
+      );
+      if (entry.senderRole === 'admin' && target) {
+        const matchedMember = target.submittedBy
+          ? members.find(
+              (m) => m.fullName.toLowerCase() === target.submittedBy?.toLowerCase()
+            )
+          : undefined;
+        if (target.contactPhone || matchedMember) {
+          setNotifications((prev) => [
+            {
+              id: `not-ann-${Date.now()}`,
+              title: `Talebinize Yönetim Yanıtı: ${target.title}`,
+              detail: cleaned,
+              timeLabel: 'Şimdi',
+              read: false,
+              targetTab: 'services',
+              recipientPhone: target.contactPhone || matchedMember?.phone,
+              recipientMemberId: matchedMember?.id,
+            },
+            ...prev,
+          ]);
+        }
+      }
+      showToast(
+        entry.senderRole === 'admin'
+          ? 'Talep yanıtınız üyeye iletildi.'
+          : 'Yanıtınız yönetime iletildi.'
+      );
+    },
+    [announcements, buildReplyEntry, members, showToast]
+  );
+
+  const handleUpdateSocialMedia = useCallback(
+    (next: SocialMediaConfig) => {
+      setSocialMedia(next);
+      try {
+        window.localStorage.setItem('sihli-social-media-v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      showToast('Sosyal medya hesap bağlantıları güncellendi.');
+    },
+    [showToast]
+  );
+
+  const handleAddGalleryPhoto = useCallback(
+    (photo: Omit<GalleryPhoto, 'id' | 'dateLabel'>) => {
+      const isAdminUser = session?.role === 'admin';
+      const entry: GalleryPhoto = {
+        ...photo,
+        id: `gal-${Date.now()}`,
+        dateLabel: '30 Kasım 2026',
+        approvalStatus: photo.approvalStatus || (isAdminUser ? 'approved' : 'pending'),
+      };
+      setGalleryPhotos((prev) => [entry, ...prev]);
+      showToast(
+        entry.approvalStatus === 'approved'
+          ? 'Fotoğraf köy galerisine eklendi.'
+          : 'Fotoğrafınız yönetici onayına gönderildi.'
+      );
+    },
+    [session, showToast]
+  );
+
+  const handleApproveGalleryPhoto = useCallback(
+    (id: string) => {
+      setGalleryPhotos((prev) =>
+        prev.map((g) => (g.id === id ? { ...g, approvalStatus: 'approved' } : g))
+      );
+      showToast('Fotoğraf onaylandı ve köy galerisinde yayınlandı.');
+    },
+    [showToast]
+  );
+
+  const handleRejectGalleryPhoto = useCallback(
+    (id: string) => {
+      setGalleryPhotos((prev) =>
+        prev.map((g) => (g.id === id ? { ...g, approvalStatus: 'rejected' } : g))
+      );
+      showToast('Galeri fotoğrafı reddedildi.');
+    },
+    [showToast]
+  );
+
+  const handleUpdateGalleryPhoto = useCallback(
+    (updated: GalleryPhoto) => {
+      setGalleryPhotos((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+      showToast(`"${updated.title}" galeri kaydı güncellendi.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteGalleryPhoto = useCallback(
+    (id: string) => {
+      setGalleryPhotos((prev) => prev.filter((g) => g.id !== id));
+      showToast('Fotoğraf galeriden kaldırıldı.');
+    },
+    [showToast]
+  );
+
+  const handleAddLugatEntry = useCallback(
+    (entry: LugatEntry) => {
+      const isAdminUser = session?.role === 'admin';
+      const status = entry.approvalStatus || (isAdminUser ? 'approved' : 'pending');
+      const withId: LugatEntry = {
+        ...entry,
+        id: entry.id || `lug-${Date.now()}`,
+        approvalStatus: status,
+      };
+      setLugatEntries((prev) => [withId, ...prev]);
+      showToast(
+        status === 'approved'
+          ? `"${entry.word}" sözlüğe eklendi.`
+          : `"${entry.word}" öneriniz yönetici onayına gönderildi.`
+      );
+    },
+    [session, showToast]
+  );
+
+  const handleApproveLugatEntry = useCallback(
+    (wordOrId: string) => {
+      setLugatEntries((prev) =>
+        prev.map((item) =>
+          (item.id || item.word) === wordOrId ? { ...item, approvalStatus: 'approved' } : item
+        )
+      );
+      showToast('Sözcük onaylandı ve sözlükte yayınlandı.');
+    },
+    [showToast]
+  );
+
+  const handleRejectLugatEntry = useCallback(
+    (wordOrId: string) => {
+      setLugatEntries((prev) =>
+        prev.map((item) =>
+          (item.id || item.word) === wordOrId ? { ...item, approvalStatus: 'rejected' } : item
+        )
+      );
+      showToast('Sözcük önerisi reddedildi.');
+    },
+    [showToast]
+  );
+
+  const handleUpdateLugatEntry = useCallback(
+    (prevWordOrId: string, updated: LugatEntry) => {
+      setLugatEntries((prev) =>
+        prev.map((item) =>
+          (item.id || item.word) === prevWordOrId
+            ? { ...updated, id: item.id || updated.id || `lug-${Date.now()}` }
+            : item
+        )
+      );
+      showToast(`"${updated.word}" sözlük kaydı güncellendi.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteLugatEntry = useCallback(
+    (wordOrId: string) => {
+      setLugatEntries((prev) => prev.filter((item) => (item.id || item.word) !== wordOrId));
+      showToast('Sözlük kelimesi silindi.');
+    },
+    [showToast]
+  );
+
+  const handleAddCultureStory = useCallback(
+    (story: Omit<CultureStory, 'id'>) => {
+      const entry: CultureStory = { ...story, id: `cul-${Date.now()}` };
+      setCultureStories((prev) => [entry, ...prev]);
+      showToast(`"${story.title}" Müzik & Kültür bölümüne eklendi.`);
+    },
+    [showToast]
+  );
+
+  const handleUpdateCultureStory = useCallback(
+    (updated: CultureStory) => {
+      setCultureStories((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      showToast(`"${updated.title}" güncellendi.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteCultureStory = useCallback(
+    (id: string) => {
+      setCultureStories((prev) => prev.filter((c) => c.id !== id));
+      showToast('Müzik & Kültür kaydı kaldırıldı.');
+    },
+    [showToast]
+  );
+
+  const handleUpdateAboutConfig = useCallback(
+    (next: AboutConfig) => {
+      setAboutConfig(next);
+      showToast('Dernek Hakkında sayfası güncellendi.');
+    },
+    [showToast]
+  );
+
+  const handleAddImportantPhone = useCallback(
+    (phone: Omit<ImportantPhone, 'id'>) => {
+      const entry: ImportantPhone = { ...phone, id: `phone-${Date.now()}` };
+      setImportantPhones((prev) => [entry, ...prev]);
+      showToast(`"${phone.unit}" telefon rehberine eklendi.`);
+    },
+    [showToast]
+  );
+
+  const handleUpdateImportantPhone = useCallback(
+    (updated: ImportantPhone) => {
+      const targetKey = updated.id || updated.unit;
+      setImportantPhones((prev) =>
+        prev.map((row) => ((row.id || row.unit) === targetKey ? { ...row, ...updated } : row))
+      );
+      showToast(`"${updated.unit}" telefon kaydı güncellendi.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteImportantPhone = useCallback(
+    (idOrUnit: string) => {
+      setImportantPhones((prev) => prev.filter((row) => (row.id || row.unit) !== idOrUnit));
+      showToast('Telefon kaydı silindi.');
+    },
+    [showToast]
+  );
+
+  const handleSubmitRequest = useCallback(
+    (typeLabel: string, title: string, detail: string) => {
+      const entry: AidRequestRecord = {
+        id: `aid-${Date.now()}`,
+        applicantName: session?.fullName || 'Üye',
+        applicantPhone: session?.phone || '-',
+        category: typeLabel,
+        title,
+        detail,
+        status: 'İnceleniyor',
+        dateLabel: '30 Kasım 2026',
+      };
+      setAidRequests((prev) => [entry, ...prev]);
+      showToast(`${typeLabel} (${title}) yönetime iletildi.`);
+    },
+    [session, showToast]
+  );
+
+  const sendWelcomeNotification = useCallback((member: MemberRecord) => {
+    const nowMs = Date.now();
+    const formattedName = formatPersonName(member.fullName);
+    const welcomeNotification: AppNotification = {
+      id: `not-welcome-${member.id}-${nowMs}`,
+      title: `Hoşgeldiniz, ${formattedName}!`,
+      detail:
+        'Şıhlı Yardımlaşma ve Dayanışma Derneği üyeliğiniz onaylandı. Dernek duyurularına, etkinliklere ve tüm üye hizmetlerine artık tam erişebilirsiniz.',
+      timeLabel: 'Şimdi',
+      read: false,
+      targetTab: 'home',
+      recipientMemberId: member.id,
+      recipientPhone: member.phone,
+    };
+    setNotifications((prev) => [welcomeNotification, ...prev]);
+  }, []);
+
+  const handleUpdateMemberStatus = useCallback(
+    (memberId: string, nextStatus: 'Aktif' | 'Onaylandı' | 'Onay Bekliyor') => {
+      const target = members.find((m) => m.id === memberId);
+      if (!target || target.status === nextStatus) return;
+
+      setMembers((prev) =>
+        prev.map((m) => (m.id === memberId ? { ...m, status: nextStatus } : m))
+      );
+
+      const targetDigits = target.phone.replace(/\D/g, '');
+      setSession((prev) => {
+        if (!prev) return prev;
+        const sessionDigits = prev.phone.replace(/\D/g, '');
+        if (
+          (targetDigits && sessionDigits === targetDigits) ||
+          prev.fullName.toLowerCase() === target.fullName.toLowerCase()
+        ) {
+          return { ...prev, status: nextStatus };
+        }
+        return prev;
+      });
+
+      const wasApproved = target.status === 'Aktif' || target.status === 'Onaylandı';
+      if (nextStatus === 'Onaylandı' && !wasApproved) {
+        sendWelcomeNotification(target);
+        showToast(
+          `${formatPersonName(target.fullName)} üyeliği "Onaylandı" olarak güncellendi ve Hoşgeldiniz bildirimi gönderildi.`
+        );
+      } else {
+        showToast(
+          `${formatPersonName(target.fullName)} üyelik durumu "${nextStatus}" olarak güncellendi.`
+        );
+      }
+    },
+    [members, sendWelcomeNotification, showToast]
+  );
+
+  const handleToggleMemberStatus = useCallback(
+    (memberId: string) => {
+      const target = members.find((m) => m.id === memberId);
+      if (!target) return;
+      const nextStatus =
+        target.status === 'Aktif' || target.status === 'Onaylandı'
+          ? 'Onay Bekliyor'
+          : 'Onaylandı';
+      handleUpdateMemberStatus(memberId, nextStatus);
+    },
+    [handleUpdateMemberStatus, members]
+  );
+
+  const handleApproveAnnouncement = useCallback(
+    (annId: string) => {
+      const target = announcements.find((a) => a.id === annId);
+      const nowMs = Date.now();
+      setAnnouncements((prev) =>
+        sortAnnouncementsNewestFirst(
+          prev.map((a) =>
+            a.id === annId
+              ? {
+                  ...a,
+                  approvalStatus: 'approved',
+                  published: true,
+                  createdAt: 'Şimdi',
+                  createdTimestamp: nowMs,
+                }
+              : a
+          )
+        )
+      );
+      if (target) {
+        const catLabel = getAnnouncementCategoryLabel(target.category);
+        setNotifications((prev) => [
+          {
+            id: `not-${nowMs}`,
+            title: `Yeni ${catLabel}: ${target.title}`,
+            detail: target.summary || target.description,
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab: 'announcements',
+          },
+          ...prev,
+        ]);
+      }
+      showToast('Onaylandı, yayına alındı ve bildirimlere iletildi.');
+    },
+    [announcements, showToast]
+  );
+
+  const handleRejectAnnouncement = useCallback(
+    (annId: string) => {
+      setAnnouncements((prev) =>
+        prev.map((a) =>
+          a.id === annId ? { ...a, approvalStatus: 'rejected', published: false } : a
+        )
+      );
+      showToast('Talep reddedildi.');
+    },
+    [showToast]
+  );
+
+  const handleRevertAnnouncement = useCallback(
+    (annId: string) => {
+      setAnnouncements((prev) =>
+        prev.map((a) =>
+          a.id === annId ? { ...a, approvalStatus: 'pending', published: false } : a
+        )
+      );
+      showToast('Talep tekrar onay bekleyenler listesine alındı.');
+    },
+    [showToast]
+  );
+
+  const handleToggleAnnouncementPublish = useCallback(
+    (annId: string) => {
+      const target = announcements.find((a) => a.id === annId);
+      const nowMs = Date.now();
+      const willPublish = target ? !target.published && target.approvalStatus === 'approved' : false;
+      setAnnouncements((prev) =>
+        sortAnnouncementsNewestFirst(
+          prev.map((a) =>
+            a.id === annId
+              ? {
+                  ...a,
+                  published: !a.published,
+                  ...(willPublish ? { createdAt: 'Şimdi', createdTimestamp: nowMs } : {}),
+                }
+              : a
+          )
+        )
+      );
+      if (target && willPublish) {
+        const catLabel = getAnnouncementCategoryLabel(target.category);
+        setNotifications((prev) => [
+          {
+            id: `not-${nowMs}`,
+            title: `Yeni ${catLabel}: ${target.title}`,
+            detail: target.summary || target.description,
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab: 'announcements',
+          },
+          ...prev,
+        ]);
+      }
+      showToast('Yayın durumu güncellendi.');
+    },
+    [announcements, showToast]
+  );
+
+  const handleDeleteAnnouncement = useCallback(
+    (annId: string) => {
+      setAnnouncements((prev) => prev.filter((a) => a.id !== annId));
+      showToast('Kayıt silindi.');
+    },
+    [showToast]
+  );
+
+  const handleCreateAnnouncement = useCallback(
+    (payload: Omit<AnnouncementItem, 'id' | 'createdAt'>) => {
+      const nowMs = Date.now();
+      const newAnn: AnnouncementItem = {
+        ...payload,
+        id: `ann-${nowMs}`,
+        createdAt: 'Şimdi',
+        createdTimestamp: nowMs,
+      };
+      setAnnouncements((prev) => sortAnnouncementsNewestFirst([newAnn, ...prev]));
+      if (newAnn.published && newAnn.approvalStatus === 'approved') {
+        const catLabel = getAnnouncementCategoryLabel(newAnn.category);
+        setNotifications((prev) => [
+          {
+            id: `not-${nowMs}`,
+            title: `Yeni ${catLabel}: ${newAnn.title}`,
+            detail: newAnn.summary || newAnn.description,
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab: 'announcements',
+          },
+          ...prev,
+        ]);
+      }
+      showToast('Yeni duyuru yayınlandı ve bildirimlere eklendi.');
+    },
+    [showToast]
+  );
+
+  const handleApproveOrderPayment = useCallback(
+    (orderId: string) => {
+      const target = orders.find((o) => o.id === orderId);
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                paymentVerified: true,
+                status: 'Onaylandı & Hazırlanıyor',
+              }
+            : o
+        )
+      );
+      if (target) {
+        setNotifications((prev) => [
+          {
+            id: `not-${Date.now()}`,
+            title: `${orderId} Havale/EFT Ödemesi Onaylandı`,
+            detail: `${target.totalAmount} TL tutarındaki ödemeniz onaylandı. Siparişiniz hazırlanıyor.`,
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab: 'profile',
+            recipientPhone: target.customerPhone,
+          },
+          ...prev,
+        ]);
+      }
+      showToast(`${orderId} Havale/EFT ödemesi onaylandı, sipariş hazırlanıyor.`);
+    },
+    [orders, showToast]
+  );
+
+  const handleAdvanceOrderStatus = useCallback(
+    (orderId: string) => {
+      const target = orders.find((o) => o.id === orderId);
+      if (!target || target.status === 'İptal Edildi') return;
+
+      let nextStatus: OrderRecord['status'] = target.status;
+      if (target.status === 'Havale/EFT Onayı Bekliyor') {
+        nextStatus = 'Onaylandı & Hazırlanıyor';
+      } else if (target.status === 'Onaylandı & Hazırlanıyor') {
+        nextStatus = 'Teslimata İletildi';
+      } else if (target.status === 'Teslimata İletildi') {
+        nextStatus = 'Teslim Edildi';
+      } else if (target.status === 'Teslim Edildi') {
+        nextStatus = 'Teslim Edildi';
+      }
+
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                paymentVerified: true,
+                status: nextStatus,
+              }
+            : o
+        )
+      );
+      setNotifications((prev) => [
+        {
+          id: `not-${Date.now()}`,
+          title: `Sipariş Güncellemesi (${orderId})`,
+          detail: `Sipariş durumunuz "${nextStatus}" olarak güncellendi. Teslimat: ${target.deliveryLocation}`,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'profile',
+          recipientPhone: target.customerPhone,
+        },
+        ...prev,
+      ]);
+      showToast(`${orderId} durumu: ${nextStatus}`);
+    },
+    [orders, showToast]
+  );
+
+  const handleRevertOrderStatus = useCallback(
+    (orderId: string) => {
+      const target = orders.find((o) => o.id === orderId);
+      if (!target) return;
+
+      let prevStatus: OrderRecord['status'] = target.status;
+      let nextVerified = target.paymentVerified;
+
+      if (target.status === 'İptal Edildi') {
+        prevStatus =
+          target.paymentMethod === 'Havale / EFT' && !target.paymentVerified
+            ? 'Havale/EFT Onayı Bekliyor'
+            : 'Onaylandı & Hazırlanıyor';
+      } else if (target.status === 'Teslim Edildi') {
+        prevStatus = 'Teslimata İletildi';
+      } else if (target.status === 'Teslimata İletildi') {
+        prevStatus = 'Onaylandı & Hazırlanıyor';
+      } else if (
+        target.status === 'Onaylandı & Hazırlanıyor' &&
+        target.paymentMethod === 'Havale / EFT'
+      ) {
+        prevStatus = 'Havale/EFT Onayı Bekliyor';
+        nextVerified = false;
+      }
+
+      if (prevStatus === target.status) return;
+
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? { ...o, status: prevStatus, paymentVerified: nextVerified }
+            : o
+        )
+      );
+
+      setNotifications((prev) => [
+        {
+          id: `not-${Date.now()}`,
+          title: `Sipariş Durumu Güncellendi (${orderId})`,
+          detail: `${orderId} numaralı siparişin durumu "${prevStatus}" aşamasına geri alındı.`,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'profile',
+          recipientPhone: target.customerPhone,
+        },
+        ...prev,
+      ]);
+      showToast(`${orderId} geri alındı: ${prevStatus}`);
+    },
+    [orders, showToast]
+  );
+
+  const handleCancelOrder = useCallback(
+    (orderId: string) => {
+      const target = orders.find((o) => o.id === orderId);
+      setOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? { ...o, status: 'İptal Edildi' } : o))
+      );
+      setNotifications((prev) => [
+        {
+          id: `not-${Date.now()}`,
+          title: `Sipariş İptal Edildi (${orderId})`,
+          detail: `${orderId} numaralı sipariş yönetici tarafından iptal edildi.`,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'profile',
+          recipientPhone: target?.customerPhone,
+        },
+        ...prev,
+      ]);
+      showToast(`${orderId} numaralı sipariş iptal edildi.`);
+    },
+    [orders, showToast]
+  );
+
+  const handleSync405Schedule = useCallback(() => {
+    setBusSchedules(INITIAL_BUS_SCHEDULES);
+    showToast('ABB 405 Akçatur–Tekel–Pozantı sefer saatleri resmi tarife ile güncellendi.');
+  }, [showToast]);
+
+  const handleAddBusSchedule = useCallback(
+    (row: Omit<BusScheduleRow, 'id'>) => {
+      setBusSchedules((prev) => [...prev, { ...row, id: `bus-${Date.now()}` }]);
+      showToast('Yeni ulaşım seferi eklendi.');
+    },
+    [showToast]
+  );
+
+  const handleUpdateBusSchedule = useCallback(
+    (updated: BusScheduleRow) => {
+      setBusSchedules((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      showToast('Ulaşım saati güncellendi.');
+    },
+    [showToast]
+  );
+
+  const handleDeleteBusSchedule = useCallback(
+    (id: string) => {
+      setBusSchedules((prev) => prev.filter((b) => b.id !== id));
+      showToast('Sefer listeden kaldırıldı.');
+    },
+    [showToast]
+  );
+
+  const handleAddDolmusStop = useCallback(
+    (stop: Omit<DolmusStopRecord, 'id'>) => {
+      setDolmusStops((prev) => [...prev, { ...stop, id: `dolmus-${Date.now()}` }]);
+      showToast(`${stop.stopName} durak listesine eklendi.`);
+    },
+    [showToast]
+  );
+
+  const handleUpdateDolmusStop = useCallback(
+    (updated: DolmusStopRecord) => {
+      setDolmusStops((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      showToast(`${updated.stopName} bilgileri güncellendi.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteDolmusStop = useCallback(
+    (id: string) => {
+      setDolmusStops((prev) => prev.filter((d) => d.id !== id));
+      showToast('Dolmuş durağı kaldırıldı.');
+    },
+    [showToast]
+  );
+
+  const handleAddAdBanner = useCallback(
+    (ad: Omit<AdBannerItem, 'id'>) => {
+      setAdBanners((prev) => [{ ...ad, id: `ad-${Date.now()}` }, ...prev]);
+      showToast(`${ad.sponsorName} sponsor reklamı yayınlandı.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteAdBanner = useCallback(
+    (id: string) => {
+      setAdBanners((prev) => prev.filter((a) => a.id !== id));
+      showToast('Sponsor reklamı kaldırıldı.');
+    },
+    [showToast]
+  );
+
+  const handleSendOrScheduleNotification = useCallback(
+    (payload: {
+      title: string;
+      detail: string;
+      targetTab: NavTab;
+      mode: 'immediate' | 'scheduled';
+      scheduledDate?: string;
+      scheduledTime?: string;
+    }) => {
+      const nowMs = Date.now();
+      const nowLabel = formatTurkishTimestamp(new Date(nowMs));
+      const isoTarget =
+        payload.mode === 'scheduled' && payload.scheduledDate && payload.scheduledTime
+          ? new Date(`${payload.scheduledDate}T${payload.scheduledTime}:00`).toISOString()
+          : new Date(nowMs).toISOString();
+      const targetMs = Date.parse(isoTarget);
+      const sendImmediately =
+        payload.mode === 'immediate' || !Number.isFinite(targetMs) || targetMs <= nowMs;
+
+      const scheduledLabel =
+        payload.mode === 'scheduled' && payload.scheduledDate && payload.scheduledTime
+          ? `${payload.scheduledDate.split('-').reverse().join('.')} · ${payload.scheduledTime}`
+          : nowLabel;
+
+      const record: ScheduledNotificationRecord = {
+        id: `sched-${nowMs}`,
+        title: payload.title,
+        detail: payload.detail,
+        targetTab: payload.targetTab,
+        mode: payload.mode,
+        scheduledForIso: isoTarget,
+        scheduledLabel,
+        status: sendImmediately ? 'Gönderildi' : 'Bekliyor',
+        createdAt: nowLabel,
+        sentAt: sendImmediately ? nowLabel : undefined,
+      };
+
+      setScheduledNotifications((prev) => [record, ...prev]);
+
+      if (sendImmediately) {
+        setNotifications((prev) => [
+          {
+            id: `not-admin-${nowMs}`,
+            title: payload.title,
+            detail: payload.detail,
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab: payload.targetTab,
+          },
+          ...prev,
+        ]);
+        showToast('Bildirim tüm üyelere ve telefon bildirim ekranına gönderildi.');
+      } else {
+        showToast(`Bildirim ${scheduledLabel} için zamanlandı.`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleTriggerScheduledNow = useCallback(
+    (id: string) => {
+      const target = scheduledNotifications.find((s) => s.id === id);
+      if (!target || target.status === 'Gönderildi') return;
+      const nowLabel = formatTurkishTimestamp(new Date());
+      setScheduledNotifications((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, status: 'Gönderildi', sentAt: nowLabel } : s))
+      );
+      setNotifications((prev) => [
+        {
+          id: `not-sched-now-${Date.now()}`,
+          title: target.title,
+          detail: target.detail,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: target.targetTab,
+        },
+        ...prev,
+      ]);
+      showToast(`"${target.title}" bildirimi hemen gönderildi.`);
+    },
+    [scheduledNotifications, showToast]
+  );
+
+  const handleDeleteScheduledNotification = useCallback(
+    (id: string) => {
+      setScheduledNotifications((prev) => prev.filter((s) => s.id !== id));
+      cancelNativeScheduledNotification(id).catch(() => undefined);
+      showToast('Bildirim kaydı kaldırıldı.');
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    registerNotificationServiceWorker((tab) => {
+      setShowWelcomeSplash(false);
+      setNotificationsModalOpen(false);
+      setSearchModalOpen(false);
+      setCartModalOpen(false);
+      setCreateModalOpen(false);
+      setSelectedSponsor(null);
+      setSelectedAnnouncement(null);
+      if (!session) {
+        pendingNotificationTabRef.current = tab;
+        return;
+      }
+      handleNavigate(tab);
+    }).catch(() => undefined);
+  }, [handleNavigate, session]);
+
+  if (!session) {
+    if (showWelcomeSplash) {
+      return <WelcomeSplashView onContinue={() => setShowWelcomeSplash(false)} />;
+    }
+    return (
+      <AuthView
+        members={members}
+        onLoginSuccess={handleLoginSuccess}
+        onRegisterMember={handleRegisterMember}
+      />
+    );
+  }
+
+  const sessionDigits = session.phone.replace(/\D/g, '');
+  const currentMemberRecord = members.find(
+    (m) =>
+      (sessionDigits && m.phone.replace(/\D/g, '') === sessionDigits) ||
+      m.fullName.toLowerCase() === session.fullName.toLowerCase()
+  );
+  const isNotificationVisibleToSession = (n: AppNotification) => {
+    if (n.targetTab === 'dashboard' && session.role !== 'admin') return false;
+    if (!n.recipientMemberId && !n.recipientPhone) return true;
+    const recipientDigits = (n.recipientPhone || '').replace(/\D/g, '');
+    if (recipientDigits && sessionDigits && recipientDigits === sessionDigits) return true;
+    if (n.recipientMemberId && currentMemberRecord?.id === n.recipientMemberId) return true;
+    return false;
+  };
+  const visibleNotifications = notifications.filter(isNotificationVisibleToSession);
+  const unreadNotifications = visibleNotifications.filter((n) => !n.read).length;
+  const publishedCount = announcements.filter(
+    (a) => a.published && a.approvalStatus === 'approved'
+  ).length;
+  const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
+  const firstName = formatPersonName(session.fullName.split(' ')[0] || session.fullName);
+
+  return (
+    <>
+      <AppShell
+        activeTab={activeTab}
+        isDark={isDark}
+        isAdmin={session.role === 'admin'}
+        onToggleDark={toggleDarkMode}
+        onSelectTab={(tab) => handleNavigate(tab)}
+        onOpenPhotoShare={handleOpenPhotoShare}
+        onOpenSearch={() => setSearchModalOpen(true)}
+        onOpenNotifications={() => setNotificationsModalOpen(true)}
+        onOpenCart={() => setCartModalOpen(true)}
+        unreadNotifications={unreadNotifications}
+        unreadAnnouncements={publishedCount}
+        cartCount={cartCount}
+        memberName={session.fullName}
+        memberAvatar={session.avatar}
+      >
+        {activeTab === 'home' && (
+          <HomeView
+            memberFirstName={firstName}
+            memberFullName={session.fullName}
+            slides={INITIAL_PROMO_SLIDES}
+            adBanners={adBanners}
+            announcements={announcements}
+            eventApplications={eventApplications}
+            posts={posts}
+            blockedUsers={blockedUsers}
+            products={products}
+            youtubeConfig={youtubeConfig}
+            socialMedia={socialMedia}
+            prayerLocation={prayerLocation}
+            onNavigate={handleNavigate}
+            onSelectAnnouncement={setSelectedAnnouncement}
+            onSelectSponsor={setSelectedSponsor}
+            onToggleLike={handleToggleLike}
+            onOpenPhotoShare={handleOpenPhotoShare}
+          />
+        )}
+
+        {activeTab === 'services' && (
+          <ServicesView
+            activeTab={activeServiceTab}
+            viewMode={serviceViewMode}
+            onChangeViewMode={setServiceViewMode}
+            onChangeTab={setActiveServiceTab}
+            onBackHome={() => handleNavigate('home')}
+            memberName={session.fullName}
+            memberPhone={session.phone}
+            isAdmin={session.role === 'admin'}
+            announcements={announcements}
+            jobApplications={jobApplications}
+            contactMessages={contactMessages}
+            volunteers={volunteers}
+            aidRequests={aidRequests}
+            posts={posts}
+            galleryPhotos={galleryPhotos}
+            lugatEntries={lugatEntries}
+            cultureStories={cultureStories}
+            aboutConfig={aboutConfig}
+            boardMembers={boardMembers}
+            importantPhones={importantPhones}
+            prayerLocation={prayerLocation}
+            onUpdatePrayerLocation={handleUpdatePrayerLocation}
+            busSchedules={busSchedules}
+            dolmusStops={dolmusStops}
+            adBanners={adBanners}
+            socialMedia={socialMedia}
+            blockedUsers={blockedUsers}
+            onSelectAnnouncement={setSelectedAnnouncement}
+            onSelectSponsor={setSelectedSponsor}
+            onAddAdBanner={handleAddAdBanner}
+            onSubmitJobApplication={handleSubmitJobApplication}
+            onSubmitContactMessage={handleSubmitContactMessage}
+            onSubmitVolunteer={handleSubmitVolunteer}
+            onSubmitAidRequest={handleSubmitAidRequest}
+            onReplyJobApplication={handleReplyJobApplication}
+            onReplyContactMessage={handleReplyContactMessage}
+            onReplyVolunteer={handleReplyVolunteer}
+            onReplyAidRequest={handleReplyAidRequest}
+            onReplyAnnouncement={handleReplyAnnouncement}
+            onToggleLike={handleToggleLike}
+            onAddComment={handleAddComment}
+            onEditComment={handleEditComment}
+            onDeleteComment={handleDeleteComment}
+            onDeletePost={handleDeletePost}
+            onBlockUser={handleBlockUser}
+            onReportContent={handleReportContent}
+            onAddGalleryPhoto={handleAddGalleryPhoto}
+            onAddLugatEntry={handleAddLugatEntry}
+            onOpenPhotoShare={handleOpenPhotoShare}
+            onOpenWeddingCreate={() => handleOpenSubmission('wedding')}
+            onOpenJobCreate={() => handleOpenSubmission('job')}
+            onOpenSubmission={handleOpenSubmission}
+            onNavigateToAnnouncements={() => handleNavigate('announcements')}
+            onNotify={showToast}
+          />
+        )}
+
+        {activeTab === 'store' && (
+          <StoreView
+            products={products}
+            cart={cart}
+            onAddToCart={handleAddToCart}
+            onUpdateCartQty={handleUpdateCartQty}
+            onOpenCart={() => setCartModalOpen(true)}
+          />
+        )}
+
+        {activeTab === 'announcements' && (
+          <AnnouncementsView
+            announcements={announcements}
+            eventApplications={eventApplications}
+            memberName={session.fullName}
+            onSelectAnnouncement={setSelectedAnnouncement}
+          />
+        )}
+
+        {activeTab === 'profile' && (
+          <ProfileView
+            memberName={session.fullName}
+            memberPhone={session.phone}
+            memberNeighborhood={session.neighborhood}
+            memberVillageAddress={session.villageAddress}
+            memberAdanaAddress={session.adanaAddress}
+            memberStatus={session.status}
+            memberAvatar={session.avatar}
+            isAdmin={session.role === 'admin'}
+            isDark={isDark}
+            onToggleDark={toggleDarkMode}
+            notificationsEnabled={notificationsEnabled}
+            onToggleNotificationsEnabled={handleToggleNotificationsEnabled}
+            orders={orders}
+            eventApplications={eventApplications}
+            blockedUsers={blockedUsers}
+            onUnblockUser={handleUnblockUser}
+            onUpdateProfile={(name, phone, villageAddr, adanaAddr) => {
+              const formatted = formatPersonName(name);
+              const oldDigits = session.phone.replace(/\D/g, '');
+              setMembers((prevMembers) =>
+                prevMembers.map((m) => {
+                  const mDigits = m.phone.replace(/\D/g, '');
+                  if (
+                    (oldDigits && mDigits === oldDigits) ||
+                    m.fullName.toLowerCase() === session.fullName.toLowerCase()
+                  ) {
+                    return {
+                      ...m,
+                      fullName: formatted,
+                      phone,
+                      neighborhood: villageAddr,
+                      villageAddress: villageAddr,
+                      adanaAddress: adanaAddr,
+                    };
+                  }
+                  return m;
+                })
+              );
+              setSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      fullName: formatted,
+                      phone,
+                      neighborhood: villageAddr,
+                      villageAddress: villageAddr,
+                      adanaAddress: adanaAddr,
+                    }
+                  : prev
+              );
+            }}
+            onUpdatePassword={handleUpdatePassword}
+            onDeleteAccount={handleDeleteAccount}
+            onUpdateAvatar={handleUpdateAvatar}
+            onLogout={handleLogout}
+            onNotify={showToast}
+          />
+        )}
+
+        {activeTab === 'dashboard' && session.role === 'admin' && (
+          <DashboardView
+            members={members}
+            announcements={announcements}
+            eventApplications={eventApplications}
+            jobApplications={jobApplications}
+            contactMessages={contactMessages}
+            volunteers={volunteers}
+            aidRequests={aidRequests}
+            orders={orders}
+            products={products}
+            busSchedules={busSchedules}
+            dolmusStops={dolmusStops}
+            adBanners={adBanners}
+            posts={posts}
+            postsCount={posts.length}
+            youtubeConfig={youtubeConfig}
+            onUpdateYouTubeConfig={handleUpdateYouTubeConfig}
+            isDark={isDark}
+            onToggleDark={toggleDarkMode}
+            notificationsEnabled={notificationsEnabled}
+            onToggleNotificationsEnabled={handleToggleNotificationsEnabled}
+            onBackToApp={() => handleNavigate('home')}
+            onLogout={handleLogout}
+            onToggleMemberStatus={handleToggleMemberStatus}
+            onUpdateMemberStatus={handleUpdateMemberStatus}
+            onApproveAnnouncement={handleApproveAnnouncement}
+            onRejectAnnouncement={handleRejectAnnouncement}
+            onRevertAnnouncement={handleRevertAnnouncement}
+            onToggleAnnouncementPublish={handleToggleAnnouncementPublish}
+            onDeleteAnnouncement={handleDeleteAnnouncement}
+            onCreateAnnouncement={handleCreateAnnouncement}
+            onApprovePost={handleApprovePost}
+            onRejectPost={handleRejectPost}
+            onDeletePost={handleDeletePost}
+            onDeleteComment={handleDeleteComment}
+            onDecideEventApplication={handleDecideEventApplication}
+            onDecideJobApplication={handleDecideJobApplication}
+            onMarkContactReplied={handleMarkContactReplied}
+            onRevertContactReplied={handleRevertContactReplied}
+            onDecideVolunteer={handleDecideVolunteer}
+            onDecideAidRequest={handleDecideAidRequest}
+            onApproveOrderPayment={handleApproveOrderPayment}
+            onAdvanceOrderStatus={handleAdvanceOrderStatus}
+            onRevertOrderStatus={handleRevertOrderStatus}
+            onCancelOrder={handleCancelOrder}
+            onAddProduct={handleAddProduct}
+            onUpdateProduct={handleUpdateProduct}
+            onDeleteProduct={handleDeleteProduct}
+            onToggleProductStock={handleToggleProductStock}
+            cultureStories={cultureStories}
+            onAddCultureStory={handleAddCultureStory}
+            onUpdateCultureStory={handleUpdateCultureStory}
+            onDeleteCultureStory={handleDeleteCultureStory}
+            lugatEntries={lugatEntries}
+            onAddLugatEntry={handleAddLugatEntry}
+            onUpdateLugatEntry={handleUpdateLugatEntry}
+            onDeleteLugatEntry={handleDeleteLugatEntry}
+            onApproveLugatEntry={handleApproveLugatEntry}
+            onRejectLugatEntry={handleRejectLugatEntry}
+            galleryPhotos={galleryPhotos}
+            onAddGalleryPhoto={handleAddGalleryPhoto}
+            onUpdateGalleryPhoto={handleUpdateGalleryPhoto}
+            onDeleteGalleryPhoto={handleDeleteGalleryPhoto}
+            onApproveGalleryPhoto={handleApproveGalleryPhoto}
+            onRejectGalleryPhoto={handleRejectGalleryPhoto}
+            aboutConfig={aboutConfig}
+            onUpdateAboutConfig={handleUpdateAboutConfig}
+            boardMembers={boardMembers}
+            onAddBoardMember={handleAddBoardMember}
+            onUpdateBoardMember={handleUpdateBoardMember}
+            onDeleteBoardMember={handleDeleteBoardMember}
+            bankTransferInfo={bankTransferInfo}
+            onUpdateBankTransferInfo={handleUpdateBankTransferInfo}
+            reports={reports}
+            onResolveReport={handleResolveReport}
+            onDeleteReport={handleDeleteReport}
+            importantPhones={importantPhones}
+            onAddImportantPhone={handleAddImportantPhone}
+            onUpdateImportantPhone={handleUpdateImportantPhone}
+            onDeleteImportantPhone={handleDeleteImportantPhone}
+            onSync405Schedule={handleSync405Schedule}
+            onAddBusSchedule={handleAddBusSchedule}
+            onUpdateBusSchedule={handleUpdateBusSchedule}
+            onDeleteBusSchedule={handleDeleteBusSchedule}
+            onAddDolmusStop={handleAddDolmusStop}
+            onUpdateDolmusStop={handleUpdateDolmusStop}
+            onDeleteDolmusStop={handleDeleteDolmusStop}
+            onAddAdBanner={handleAddAdBanner}
+            onDeleteAdBanner={handleDeleteAdBanner}
+            socialMedia={socialMedia}
+            onUpdateSocialMedia={handleUpdateSocialMedia}
+            scheduledNotifications={scheduledNotifications}
+            onSendOrScheduleNotification={handleSendOrScheduleNotification}
+            onTriggerScheduledNow={handleTriggerScheduledNow}
+            onDeleteScheduledNotification={handleDeleteScheduledNotification}
+            onReplyJobApplication={handleReplyJobApplication}
+            onReplyContactMessage={handleReplyContactMessage}
+            onReplyVolunteer={handleReplyVolunteer}
+            onReplyAidRequest={handleReplyAidRequest}
+            onReplyAnnouncement={handleReplyAnnouncement}
+          />
+        )}
+      </AppShell>
+
+      <AnnouncementDetailModal
+        item={selectedAnnouncement}
+        onClose={() => setSelectedAnnouncement(null)}
+        onShareFeedback={showToast}
+        eventApplications={eventApplications}
+        currentMemberName={session.fullName}
+        onSubmitEventApplication={handleSubmitEventApplication}
+      />
+
+      <SponsorDetailModal
+        sponsor={selectedSponsor}
+        onClose={() => setSelectedSponsor(null)}
+        onNotify={showToast}
+      />
+
+      <CreateSheetModal
+        key={`${createDefaultMode}-${createPhotoOnly ? 'photo' : 'sub'}`}
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        defaultMode={createDefaultMode}
+        photoOnly={createPhotoOnly}
+        onPublishPost={handlePublishPost}
+        onSubmitWeddingRequest={handleSubmitWeddingRequest}
+        onSubmitJobProposal={handleSubmitJobProposal}
+        onSubmitVolunteer={handleSubmitVolunteer}
+        onSubmitRequest={handleSubmitRequest}
+      />
+
+      <CartModal
+        open={cartModalOpen}
+        items={cart}
+        bankTransferInfo={bankTransferInfo}
+        defaultVillageAddress={session.villageAddress}
+        defaultAdanaAddress={session.adanaAddress}
+        onClose={() => setCartModalOpen(false)}
+        onUpdateQty={handleUpdateCartQty}
+        onClearCart={handleClearCart}
+        onCheckout={handleCheckout}
+      />
+
+      <NotificationsModal
+        open={notificationsModalOpen}
+        notifications={visibleNotifications}
+        notificationsEnabled={notificationsEnabled}
+        onToggleNotificationsEnabled={handleToggleNotificationsEnabled}
+        onClose={() => setNotificationsModalOpen(false)}
+        onMarkAllRead={() =>
+          setNotifications((prev) =>
+            prev.map((n) => (isNotificationVisibleToSession(n) ? { ...n, read: true } : n))
+          )
+        }
+        onSelectTarget={(id, targetTab) => {
+          setNotifications((prev) =>
+            prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+          );
+          setNotificationsModalOpen(false);
+          handleNavigate(targetTab);
+        }}
+      />
+
+      <GlobalSearchModal
+        open={searchModalOpen}
+        onClose={() => setSearchModalOpen(false)}
+        announcements={announcements}
+        posts={posts}
+        blockedUsers={blockedUsers}
+        products={products}
+        onSelectAnnouncement={(item) => setSelectedAnnouncement(item)}
+        onSelectPost={() => handleNavigate('services', 'community')}
+        onSelectProduct={() => handleNavigate('store')}
+        onAddToCart={handleAddToCart}
+      />
+
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#202124] text-white text-xs font-medium shadow-lg whitespace-nowrap"
+        >
+          {toastMessage}
+        </div>
+      )}
+    </>
+  );
+}

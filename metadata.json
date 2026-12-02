@@ -1,0 +1,6 @@
+{
+  "name": "Şıhlı",
+  "description": "Şıhlıya dair her şey cebinizde olacak. Modern köy ve topluluk platformu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

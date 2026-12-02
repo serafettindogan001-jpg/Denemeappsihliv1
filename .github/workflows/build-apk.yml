@@ -1,0 +1,65 @@
+name: Sihli Dernegi - Android APK Kurulumu
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-apk:
+    name: Sifirdan Android APK Derleme
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu Cek (Checkout)
+        uses: actions/checkout@v4
+
+      - name: Node.js 20 Kurulumu
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Java JDK 17 Kurulumu
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Android SDK 34 Bilesenlerini Hazirla
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -n "${SDKMANAGER}" ]; then
+            yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
+            "${SDKMANAGER}" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          fi
+
+      - name: Bagimliliklari Yukle ve Tip Kontrolu Yap
+        run: |
+          npm install --legacy-peer-deps
+          npm run lint
+
+      - name: Sifirdan APK Kurulumunu Calistir
+        run: |
+          chmod +x kurulum-apk.sh
+          ./kurulum-apk.sh
+
+      - name: Hazir Android APK Dosyasini Yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: sihli-dernegi-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
