@@ -23,7 +23,7 @@ if (!fs.existsSync(path.join(rootDir, 'android'))) {
 }
 
 // 1. Copy notification small icon badge into Android drawable resources
-const badgeSrc = path.join(rootDir, 'public', 'pwa-badge-96x96.png');
+const badgeSrc = path.join(rootDir, 'src', 'assets', 'image', 'pwa-badge-96x96.png');
 const drawableDir = path.join(androidResDir, 'drawable');
 fs.mkdirSync(drawableDir, { recursive: true });
 if (fs.existsSync(badgeSrc)) {

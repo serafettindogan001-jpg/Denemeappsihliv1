@@ -29,13 +29,16 @@ if not exist "android" (
 )
 
 echo [4/6] Tam oturan dernek logosu ve acilis gorselleri hazirlaniyor...
-if not exist "assets" mkdir assets
-if not exist "assets\icon-only.png" copy /Y "public\splash-logo-1024x1024.png" "assets\icon-only.png" >nul
-if not exist "assets\icon-foreground.png" copy /Y "public\splash-logo-1024x1024.png" "assets\icon-foreground.png" >nul
-if not exist "assets\splash.png" copy /Y "public\splash-logo-1024x1024.png" "assets\splash.png" >nul
-if not exist "assets\splash-dark.png" copy /Y "public\splash-logo-1024x1024.png" "assets\splash-dark.png" >nul
+if exist "assets" rmdir /s /q assets
+mkdir assets
+copy /Y "src\assets\image\icon-only.png" "assets\icon-only.png" >nul
+copy /Y "src\assets\image\icon-foreground.png" "assets\icon-foreground.png" >nul
+copy /Y "src\assets\image\icon-background.png" "assets\icon-background.png" >nul
+copy /Y "src\assets\image\splash.png" "assets\splash.png" >nul
+copy /Y "src\assets\image\splash-dark.png" "assets\splash-dark.png" >nul
 
 call npx capacitor-assets generate --android --iconBackgroundColor "#FFFFFF" --splashBackgroundColor "#F7F7F5" --splashBackgroundColorDark "#16181D"
+if exist "assets" rmdir /s /q assets
 
 echo [5/6] Gorunur saat/pil cubugu, navigasyon tuslari ve bildirim izinleri isleniyor...
 node scripts\configure-android.mjs

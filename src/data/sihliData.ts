@@ -26,18 +26,18 @@ import type {
   YouTubeConfig,
 } from '../types/sihli';
 
-import heroMountainImg from '../assets/images/hero_sihli_mountains_1796038282290.jpg';
-import cultureBannerImg from '../assets/images/banner_sihli_culture_1796038281330.jpg';
-import productMugImg from '../assets/images/store_mug_ceramic_1796038281703.jpg';
-import productTshirtImg from '../assets/images/store_tshirt_cotton_1796038283784.jpg';
-import memberAvatarImg from '../assets/images/avatar_member_portrait_1796038283097.jpg';
-import sihliLogoImg from '../assets/images/sihli-logo.png';
-import sponsorConstructionBgImg from '../assets/images/sponsor_construction_bg_1796051392397.jpg';
-import sponsorConstructionLogoImg from '../assets/images/sponsor_construction_logo_1796051391329.jpg';
-import sponsorDairyBgImg from '../assets/images/sponsor_dairy_bg_1796051392909.jpg';
-import sponsorDairyLogoImg from '../assets/images/sponsor_dairy_logo_1796051393007.jpg';
-import sponsorAgriBgImg from '../assets/images/sponsor_agri_bg_1796051393465.jpg';
-import sponsorAgriLogoImg from '../assets/images/sponsor_agri_logo_1796051393201.jpg';
+import heroMountainImg from '../assets/image/hero_sihli_mountains_1796038282290.jpg';
+import cultureBannerImg from '../assets/image/banner_sihli_culture_1796038281330.jpg';
+import productMugImg from '../assets/image/store_mug_ceramic_1796038281703.jpg';
+import productTshirtImg from '../assets/image/store_tshirt_cotton_1796038283784.jpg';
+import memberAvatarImg from '../assets/image/avatar_member_portrait_1796038283097.jpg';
+import sihliLogoImg from '../assets/image/sihli-logo.png';
+import sponsorConstructionBgImg from '../assets/image/sponsor_construction_bg_1796051392397.jpg';
+import sponsorConstructionLogoImg from '../assets/image/sponsor_construction_logo_1796051391329.jpg';
+import sponsorDairyBgImg from '../assets/image/sponsor_dairy_bg_1796051392909.jpg';
+import sponsorDairyLogoImg from '../assets/image/sponsor_dairy_logo_1796051393007.jpg';
+import sponsorAgriBgImg from '../assets/image/sponsor_agri_bg_1796051393465.jpg';
+import sponsorAgriLogoImg from '../assets/image/sponsor_agri_logo_1796051393201.jpg';
 
 export const SIHLI_LOGO_IMAGE = sihliLogoImg;
 export const HERO_MOUNTAIN_IMAGE = heroMountainImg;

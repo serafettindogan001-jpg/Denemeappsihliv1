@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ImageOff } from 'lucide-react';
-import sihliLogoAsset from '../../assets/images/sihli-logo.png';
+import sihliLogoAsset from '../../assets/image/sihli-logo.png';
 
 export const ASSOCIATION_LOGO_PATH = sihliLogoAsset;
 

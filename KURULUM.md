@@ -23,7 +23,7 @@ Bilgisayarınızda **Node.js (v20+)**, **Java JDK 17** ve **Android SDK (API 34)
 ### Kurulum Akışı Neleri Yapar?
 1. Sabitlenmiş Capacitor 6 Android eklentilerini (`StatusBar`, `SplashScreen`, `LocalNotifications`, `PushNotifications`) ve proje paketlerini yükler.
 2. Tüm görselleri ve uygulama kodunu `dist/` içine paketler.
-3. Tam oturan dernek logosunu (`public/splash-logo-1024x1024.png`) Android uygulama ikonu ve açılış ekranı boyutlarına dönüştürür.
+3. Tam oturan dernek logosunu ve tüm uygulama görsellerini (`src/assets/image/`) Android uygulama ikonu ve açılış ekranı boyutlarına dönüştürür.
 4. `scripts/configure-android.mjs` ile tam ekran dışı görünümü (`windowFullscreen=false`, `setDecorFitsSystemWindows=true`) uygular; üst saat ve pil simgeleri aydınlık modda siyah, karanlık modda beyaz olarak net görünür, alt sistem tuşları serbest kalır.
 5. `AndroidManifest.xml` içine kilit ekranı ve zamanlanmış bildirim izinlerini (`POST_NOTIFICATIONS`, `SCHEDULE_EXACT_ALARM`, `USE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`, `WAKE_LOCK`, `VIBRATE`) ekler.
 6. `android/app/build/outputs/apk/debug/app-debug.apk` çıktısını üretir.

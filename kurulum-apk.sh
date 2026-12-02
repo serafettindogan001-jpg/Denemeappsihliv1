@@ -25,21 +25,16 @@ else
 fi
 
 echo "[4/6] Tam oturan dernek logosu ve acilis gorselleri hazirlaniyor..."
+rm -rf assets
 mkdir -p assets
-if [ ! -f "assets/icon-only.png" ]; then
-  cp public/splash-logo-1024x1024.png assets/icon-only.png
-fi
-if [ ! -f "assets/icon-foreground.png" ]; then
-  cp public/splash-logo-1024x1024.png assets/icon-foreground.png
-fi
-if [ ! -f "assets/splash.png" ]; then
-  cp public/splash-logo-1024x1024.png assets/splash.png
-fi
-if [ ! -f "assets/splash-dark.png" ]; then
-  cp public/splash-logo-1024x1024.png assets/splash-dark.png
-fi
+cp src/assets/image/icon-only.png assets/icon-only.png
+cp src/assets/image/icon-foreground.png assets/icon-foreground.png
+cp src/assets/image/icon-background.png assets/icon-background.png
+cp src/assets/image/splash.png assets/splash.png
+cp src/assets/image/splash-dark.png assets/splash-dark.png
 
 npx capacitor-assets generate --android --iconBackgroundColor '#FFFFFF' --splashBackgroundColor '#F7F7F5' --splashBackgroundColorDark '#16181D' || true
+rm -rf assets
 
 echo "[5/6] Gorunur saat/pil cubugu, navigasyon tuslari ve bildirim izinleri isleniyor..."
 node scripts/configure-android.mjs

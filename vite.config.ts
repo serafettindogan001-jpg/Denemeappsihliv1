@@ -25,6 +25,25 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }
+          const srcImageDir = path.resolve(rootDir, 'src/assets/image');
+          const rootIconFiles = [
+            'apple-touch-icon.png',
+            'favicon.ico',
+            'icon.svg',
+            'pwa-192x192.png',
+            'pwa-512x512.png',
+            'pwa-badge-96x96.png',
+            'pwa-maskable-512x512.png',
+            'splash-logo-1024x1024.png',
+          ];
+          if (fs.existsSync(distDir) && fs.existsSync(srcImageDir)) {
+            for (const fileName of rootIconFiles) {
+              const srcFile = path.join(srcImageDir, fileName);
+              if (fs.existsSync(srcFile)) {
+                fs.copyFileSync(srcFile, path.join(distDir, fileName));
+              }
+            }
+          }
         },
       },
     ],
