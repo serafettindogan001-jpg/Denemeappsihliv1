@@ -158,6 +158,7 @@ export function AppShell({
               alt={memberName}
               className="w-full h-full object-cover"
               fallbackTitle={memberName[0]}
+              fallbackSrc={MEMBER_AVATAR_IMAGE}
             />
           </div>
           <div className="min-w-0 flex-1">
@@ -286,6 +287,7 @@ export function AppShell({
                     alt={memberName}
                     className="w-full h-full object-cover"
                     fallbackTitle={memberName[0]}
+                    fallbackSrc={MEMBER_AVATAR_IMAGE}
                   />
                 </div>
               </button>

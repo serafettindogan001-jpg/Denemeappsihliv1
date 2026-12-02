@@ -25,6 +25,7 @@ import {
   INITIAL_PROMO_SLIDES,
   INITIAL_VOLUNTEERS,
   MEMBER_AVATAR_IMAGE,
+  resolveLocalAssetUrl,
 } from './data/sihliData';
 import { formatTurkishTimestamp } from './data/turkeyLocations';
 import {
@@ -95,7 +96,12 @@ export default function App() {
       const saved = window.localStorage.getItem('sihli-session-v1');
       if (saved) {
         const parsed = JSON.parse(saved) as UserSession;
-        if (parsed && parsed.fullName && parsed.phone) return parsed;
+        if (parsed && parsed.fullName && parsed.phone) {
+          return {
+            ...parsed,
+            avatar: resolveLocalAssetUrl(parsed.avatar, MEMBER_AVATAR_IMAGE),
+          };
+        }
       }
     } catch {
       // Ignore storage errors

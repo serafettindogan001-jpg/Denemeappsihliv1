@@ -53,6 +53,45 @@ export const SPONSOR_DAIRY_LOGO = sponsorDairyLogoImg;
 export const SPONSOR_AGRI_BG = sponsorAgriBgImg;
 export const SPONSOR_AGRI_LOGO = sponsorAgriLogoImg;
 
+const BUNDLED_ASSET_MAP: Array<[string, string]> = [
+  ['avatar_member_portrait', memberAvatarImg],
+  ['hero_sihli_mountains', heroMountainImg],
+  ['banner_sihli_culture', cultureBannerImg],
+  ['store_mug_ceramic', productMugImg],
+  ['store_tshirt_cotton', productTshirtImg],
+  ['sihli-logo', sihliLogoImg],
+  ['sponsor_construction_bg', sponsorConstructionBgImg],
+  ['sponsor_construction_logo', sponsorConstructionLogoImg],
+  ['sponsor_dairy_bg', sponsorDairyBgImg],
+  ['sponsor_dairy_logo', sponsorDairyLogoImg],
+  ['sponsor_agri_bg', sponsorAgriBgImg],
+  ['sponsor_agri_logo', sponsorAgriLogoImg],
+];
+
+export function resolveLocalAssetUrl(
+  rawSrc?: string,
+  fallbackSrc?: string
+): string | undefined {
+  if (!rawSrc || !rawSrc.trim()) return fallbackSrc;
+  const trimmed = rawSrc.trim();
+  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+    return trimmed;
+  }
+  for (const [stem, bundledUrl] of BUNDLED_ASSET_MAP) {
+    if (trimmed.includes(stem)) {
+      return bundledUrl;
+    }
+  }
+  if (
+    trimmed.startsWith('/src/assets/') ||
+    trimmed.startsWith('/assets/images/') ||
+    trimmed.startsWith('../assets/')
+  ) {
+    return fallbackSrc || trimmed;
+  }
+  return trimmed;
+}
+
 export const DEFAULT_YOUTUBE_CONFIG: YouTubeConfig = {
   channelUrl: 'https://www.youtube.com/watch?v=pceCOrqSiFk',
   videoUrl: 'https://www.youtube.com/watch?v=pceCOrqSiFk',

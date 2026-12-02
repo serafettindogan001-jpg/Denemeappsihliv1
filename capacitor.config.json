@@ -11,7 +11,7 @@
   },
   "plugins": {
     "SplashScreen": {
-      "launchShowDuration": 1400,
+      "launchShowDuration": 1200,
       "launchAutoHide": true,
       "backgroundColor": "#F7F7F5",
       "androidScaleType": "CENTER_INSIDE",
@@ -26,11 +26,7 @@
     },
     "LocalNotifications": {
       "smallIcon": "pwa_badge_96x96",
-      "iconColor": "#981F35",
-      "sound": "default"
-    },
-    "PushNotifications": {
-      "presentationOptions": ["badge", "sound", "alert"]
+      "iconColor": "#981F35"
     }
   }
 }

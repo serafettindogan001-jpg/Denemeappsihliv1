@@ -210,6 +210,7 @@ export function ProfileView({
               alt={memberName}
               className="w-full h-full object-cover"
               fallbackTitle={memberName[0]}
+              fallbackSrc={MEMBER_AVATAR_IMAGE}
             />
             <span className="absolute inset-x-0 bottom-0 h-5 bg-black/60 text-white text-[10px] font-semibold flex items-center justify-center gap-1 group-hover:bg-[#981F35] transition-colors">
               <Camera className="w-3 h-3" />

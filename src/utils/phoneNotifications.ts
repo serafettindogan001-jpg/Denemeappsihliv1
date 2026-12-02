@@ -1,6 +1,5 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import { PushNotifications } from '@capacitor/push-notifications';
 import type { NavTab, ScheduledNotificationRecord } from '../types/sihli';
 
 export type PhoneNotificationPermission = 'granted' | 'denied' | 'default' | 'unsupported';
@@ -62,7 +61,6 @@ export async function ensureAndroidNotificationChannel(): Promise<void> {
       vibration: true,
       lights: true,
       lightColor: '#981F35',
-      sound: 'default',
     });
   } catch {
     // Ignore when not supported
@@ -97,37 +95,21 @@ export async function registerNotificationServiceWorker(
     // Ignore URL parsing errors
   }
 
-  await ensureAndroidNotificationChannel();
+  if (Capacitor.isNativePlatform()) {
+    await ensureAndroidNotificationChannel();
 
-  if (Capacitor.isNativePlatform() && !nativeListenersRegistered) {
-    nativeListenersRegistered = true;
-    try {
-      await LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
-        const targetTab = event.notification.extra?.targetTab;
-        handleIncomingNavigation(targetTab);
-      });
-    } catch {
-      nativeListenersRegistered = false;
-    }
-
-    try {
-      await PushNotifications.addListener('pushNotificationActionPerformed', (event) => {
-        const data = event.notification.data as { targetTab?: unknown } | undefined;
-        handleIncomingNavigation(data?.targetTab);
-      });
-
-      await PushNotifications.addListener('pushNotificationReceived', (notification) => {
-        const data = notification.data as { targetTab?: unknown } | undefined;
-        void dispatchPhoneNotification({
-          id: notification.id || `push-${Date.now()}`,
-          title: notification.title || 'Şıhlı Derneği',
-          body: notification.body || 'Yeni bildiriminiz var.',
-          targetTab: normalizeNavTab(data?.targetTab || 'announcements'),
+    if (!nativeListenersRegistered) {
+      nativeListenersRegistered = true;
+      try {
+        await LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
+          const targetTab = event.notification.extra?.targetTab;
+          handleIncomingNavigation(targetTab);
         });
-      });
-    } catch {
-      // Push listener optional when google-services.json is absent
+      } catch {
+        nativeListenersRegistered = false;
+      }
     }
+    return null;
   }
 
   if (!('serviceWorker' in navigator)) return null;
@@ -161,9 +143,8 @@ export async function registerNotificationServiceWorker(
 export async function requestPhoneNotificationPermission(): Promise<PhoneNotificationPermission> {
   if (typeof window === 'undefined') return 'unsupported';
 
-  await ensureAndroidNotificationChannel();
-
   if (Capacitor.isNativePlatform()) {
+    await ensureAndroidNotificationChannel();
     try {
       const current = await LocalNotifications.checkPermissions();
       const res =
@@ -171,24 +152,12 @@ export async function requestPhoneNotificationPermission(): Promise<PhoneNotific
           ? current
           : await LocalNotifications.requestPermissions();
 
-      try {
-        const pushPerm = await PushNotifications.checkPermissions();
-        const pushRes =
-          pushPerm.receive === 'granted'
-            ? pushPerm
-            : await PushNotifications.requestPermissions();
-        if (pushRes.receive === 'granted') {
-          await PushNotifications.register();
-        }
-      } catch {
-        // Push registration optional if google-services.json is absent
-      }
-
       if (res.display === 'granted') return 'granted';
       if (res.display === 'denied') return 'denied';
     } catch {
-      // Fall back to Web Notification API
+      // Ignore native permission errors
     }
+    return 'default';
   }
 
   if (!('Notification' in window)) return 'unsupported';
@@ -237,7 +206,7 @@ export async function dispatchPhoneNotification(payload: {
       });
       return;
     } catch {
-      // Fall back to Service Worker / Web Notifications
+      // Fall back safely if plugin unavailable
     }
   }
 
@@ -279,18 +248,6 @@ export async function syncScheduledNotificationsWithDevice(
 
   const pending = items.filter((item) => item.status === 'Bekliyor');
 
-  try {
-    if ('serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
-      reg?.active?.postMessage({
-        type: 'SYNC_SCHEDULED',
-        items: pending,
-      });
-    }
-  } catch {
-    // Ignore SW sync errors
-  }
-
   if (Capacitor.isNativePlatform()) {
     try {
       await ensureAndroidNotificationChannel();
@@ -319,6 +276,19 @@ export async function syncScheduledNotificationsWithDevice(
     } catch {
       // Ignore outside native APK
     }
+    return;
+  }
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      reg?.active?.postMessage({
+        type: 'SYNC_SCHEDULED',
+        items: pending,
+      });
+    }
+  } catch {
+    // Ignore SW sync errors
   }
 }
 

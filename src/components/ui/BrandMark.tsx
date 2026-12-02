@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import sihliLogoAsset from '../../assets/image/sihli-logo.png';
+import { resolveLocalAssetUrl } from '../../data/sihliData';
 
 export const ASSOCIATION_LOGO_PATH = sihliLogoAsset;
 
@@ -279,25 +280,38 @@ interface SafeImageProps {
   alt: string;
   className?: string;
   fallbackTitle?: string;
+  fallbackSrc?: string;
 }
 
-export function SafeImage({ src, alt, className = '', fallbackTitle }: SafeImageProps) {
+export function SafeImage({
+  src,
+  alt,
+  className = '',
+  fallbackTitle,
+  fallbackSrc,
+}: SafeImageProps) {
+  const resolvedPrimary = resolveLocalAssetUrl(src, fallbackSrc);
+  const resolvedFallback = resolveLocalAssetUrl(fallbackSrc);
+  const [activeSrc, setActiveSrc] = useState<string | undefined>(resolvedPrimary);
   const [hasError, setHasError] = useState(false);
 
   useEffect(() => {
+    setActiveSrc(resolvedPrimary);
     setHasError(false);
-  }, [src]);
+  }, [resolvedPrimary]);
 
-  if (!src || hasError) {
+  if (!activeSrc || hasError) {
     return (
       <div
-        className={`flex flex-col items-center justify-center bg-[#ECECEF]/80 text-[#85858B] p-4 text-center ${className}`}
+        className={`flex flex-col items-center justify-center bg-[#ECECEF]/80 dark:bg-[#23262E] text-[#85858B] p-1 text-center ${className}`}
         role="img"
         aria-label={alt}
       >
-        <ImageOff className="w-5 h-5 mb-1.5 opacity-60" />
+        <ImageOff className="w-4 h-4 opacity-60 shrink-0" />
         {fallbackTitle && (
-          <span className="text-xs font-medium text-[#202124]/70 line-clamp-1">{fallbackTitle}</span>
+          <span className="text-[11px] font-medium text-[#202124]/70 dark:text-[#D1D5DB] leading-none mt-0.5 line-clamp-1">
+            {fallbackTitle}
+          </span>
         )}
       </div>
     );
@@ -305,10 +319,16 @@ export function SafeImage({ src, alt, className = '', fallbackTitle }: SafeImage
 
   return (
     <img
-      src={src}
+      src={activeSrc}
       alt={alt}
       referrerPolicy="no-referrer"
-      onError={() => setHasError(true)}
+      onError={() => {
+        if (resolvedFallback && activeSrc !== resolvedFallback) {
+          setActiveSrc(resolvedFallback);
+        } else {
+          setHasError(true);
+        }
+      }}
       className={className}
     />
   );

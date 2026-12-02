@@ -34,7 +34,7 @@ import type {
   StoreProduct,
   YouTubeConfig,
 } from '../../types/sihli';
-import { HERO_MOUNTAIN_IMAGE } from '../../data/sihliData';
+import { HERO_MOUNTAIN_IMAGE, MEMBER_AVATAR_IMAGE } from '../../data/sihliData';
 import { getPrayerTimesForLocation } from '../../data/turkeyLocations';
 import { formatPersonName, sortAnnouncementsNewestFirst } from '../../utils/text';
 import { resolveYouTubePreview } from '../../utils/youtube';
@@ -712,6 +712,7 @@ export function HomeView({
                         alt={featuredPost.authorName}
                         className="w-full h-full object-cover"
                         fallbackTitle={featuredPost.authorName[0]}
+                        fallbackSrc={MEMBER_AVATAR_IMAGE}
                       />
                     </div>
                   )}

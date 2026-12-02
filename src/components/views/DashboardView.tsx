@@ -2593,6 +2593,7 @@ export function DashboardView({
                                       alt={m.fullName}
                                       className="w-full h-full object-cover"
                                       fallbackTitle={m.fullName[0]}
+                                      fallbackSrc={MEMBER_AVATAR_IMAGE}
                                     />
                                   </div>
                                   <span>{m.fullName}</span>

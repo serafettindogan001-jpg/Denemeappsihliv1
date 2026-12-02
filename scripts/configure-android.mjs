@@ -66,6 +66,8 @@ if (fs.existsSync(valuesV35Dir)) {
 }
 
 // 4. Write compatible non-fullscreen Android themes (API 22 - API 34)
+// NOTE: Use windowSplashScreenAnimatedIcon + postSplashScreenTheme on Theme.SplashScreen
+// and avoid android:background bitmap inheritance across child views.
 const valuesV23Dir = path.join(androidResDir, 'values-v23');
 const valuesV27Dir = path.join(androidResDir, 'values-v27');
 const valuesV29Dir = path.join(androidResDir, 'values-v29');
@@ -96,8 +98,9 @@ const baseStylesXml = `<?xml version="1.0" encoding="utf-8"?>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">#F7F7F5</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
-        <item name="android:background">@drawable/splash</item>
+        <item name="android:windowBackground">#F7F7F5</item>
         <item name="android:windowFullscreen">false</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:statusBarColor">#F7F7F5</item>
@@ -123,8 +126,9 @@ const v23StylesXml = `<?xml version="1.0" encoding="utf-8"?>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">#F7F7F5</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
-        <item name="android:background">@drawable/splash</item>
+        <item name="android:windowBackground">#F7F7F5</item>
         <item name="android:windowFullscreen">false</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:statusBarColor">#F7F7F5</item>
@@ -152,8 +156,9 @@ const v27StylesXml = `<?xml version="1.0" encoding="utf-8"?>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">#F7F7F5</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
-        <item name="android:background">@drawable/splash</item>
+        <item name="android:windowBackground">#F7F7F5</item>
         <item name="android:windowFullscreen">false</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:statusBarColor">#F7F7F5</item>
@@ -183,8 +188,9 @@ const v29StylesXml = `<?xml version="1.0" encoding="utf-8"?>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">#F7F7F5</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
-        <item name="android:background">@drawable/splash</item>
+        <item name="android:windowBackground">#F7F7F5</item>
         <item name="android:windowFullscreen">false</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:statusBarColor">#F7F7F5</item>
@@ -201,7 +207,7 @@ fs.writeFileSync(path.join(valuesV23Dir, 'styles.xml'), v23StylesXml);
 fs.writeFileSync(path.join(valuesV27Dir, 'styles.xml'), v27StylesXml);
 fs.writeFileSync(path.join(valuesV29Dir, 'styles.xml'), v29StylesXml);
 
-// 5. Write MainActivity.java so non-fullscreen status bar, clock, battery & nav keys are always shown & contrasted
+// 5. Write null-safe MainActivity.java so non-fullscreen status bar, clock, battery & nav keys are always shown & contrasted
 fs.mkdirSync(path.dirname(mainActivityPath), { recursive: true });
 const mainActivityJava = `package org.sihli.dernek;
 
@@ -240,54 +246,67 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void applyInitialSystemBars() {
-        Window window = getWindow();
-        if (window == null) {
-            return;
+        try {
+            Window window = getWindow();
+            if (window == null) {
+                return;
+            }
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_FULLSCREEN
+                    | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                    | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+            );
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            window.setStatusBarColor(Color.parseColor("#F7F7F5"));
+            window.setNavigationBarColor(Color.parseColor("#FFFFFF"));
+        } catch (Throwable ignored) {
         }
-        window.clearFlags(
-            WindowManager.LayoutParams.FLAG_FULLSCREEN
-                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
-                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
-        );
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setStatusBarColor(Color.parseColor("#F7F7F5"));
-        window.setNavigationBarColor(Color.parseColor("#FFFFFF"));
     }
 
     private void enforceVisibleSystemBars() {
-        Window window = getWindow();
-        if (window == null) {
-            return;
+        try {
+            Window window = getWindow();
+            if (window == null) {
+                return;
+            }
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_FULLSCREEN
+                    | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                    | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+            );
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            WindowCompat.setDecorFitsSystemWindows(window, true);
+
+            View decorView = window.getDecorView();
+            if (decorView == null) {
+                return;
+            }
+            WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decorView);
+            if (controller != null) {
+                controller.show(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
+
+                boolean isLightStatus = ColorUtils.calculateLuminance(window.getStatusBarColor()) > 0.45;
+                boolean isLightNav = ColorUtils.calculateLuminance(window.getNavigationBarColor()) > 0.45;
+                controller.setAppearanceLightStatusBars(isLightStatus);
+                controller.setAppearanceLightNavigationBars(isLightNav);
+            }
+        } catch (Throwable ignored) {
         }
-        window.clearFlags(
-            WindowManager.LayoutParams.FLAG_FULLSCREEN
-                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
-                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
-        );
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        WindowCompat.setDecorFitsSystemWindows(window, true);
-
-        View decorView = window.getDecorView();
-        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decorView);
-        controller.show(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
-
-        boolean isLightStatus = ColorUtils.calculateLuminance(window.getStatusBarColor()) > 0.45;
-        boolean isLightNav = ColorUtils.calculateLuminance(window.getNavigationBarColor()) > 0.45;
-        controller.setAppearanceLightStatusBars(isLightStatus);
-        controller.setAppearanceLightNavigationBars(isLightNav);
     }
 }
 `;
 fs.writeFileSync(mainActivityPath, mainActivityJava);
 
-// 6. Patch AndroidManifest.xml with notification / lock-screen permissions and adjustResize
+// 6. Patch AndroidManifest.xml with safe notification / lock-screen permissions and adjustResize
+// Note: Omit restricted USE_EXACT_ALARM (Android 14+ blocks non-calendar/alarm apps on many OEMs);
+// LocalNotificationManager safely handles SCHEDULE_EXACT_ALARM with automatic fallback.
 if (fs.existsSync(manifestPath)) {
   let manifestXml = fs.readFileSync(manifestPath, 'utf8');
+  manifestXml = manifestXml.replace(/\s*<uses-permission android:name="android\.permission\.USE_EXACT_ALARM"\s*\/>/g, '');
   const permissions = [
     'android.permission.INTERNET',
     'android.permission.POST_NOTIFICATIONS',
     'android.permission.SCHEDULE_EXACT_ALARM',
-    'android.permission.USE_EXACT_ALARM',
     'android.permission.RECEIVE_BOOT_COMPLETED',
     'android.permission.WAKE_LOCK',
     'android.permission.VIBRATE',

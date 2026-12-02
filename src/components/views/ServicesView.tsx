@@ -60,6 +60,7 @@ import {
   ABB_405_OFFICIAL_URL,
   CULTURE_BANNER_IMAGE,
   HERO_MOUNTAIN_IMAGE,
+  MEMBER_AVATAR_IMAGE,
   SIHLI_LOGO_IMAGE,
 } from '../../data/sihliData';
 import {
@@ -2267,6 +2268,7 @@ export function ServicesView({
                               alt={post.authorName}
                               className="w-full h-full object-cover"
                               fallbackTitle={post.authorName[0]}
+                              fallbackSrc={MEMBER_AVATAR_IMAGE}
                             />
                           </div>
                         )}
