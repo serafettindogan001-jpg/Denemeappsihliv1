@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Briefcase,
   CalendarHeart,
@@ -8,7 +8,7 @@ import {
   Send,
   X,
 } from 'lucide-react';
-import { HERO_MOUNTAIN_IMAGE, CULTURE_BANNER_IMAGE } from '../../data/sihliData';
+import { INITIAL_VOLUNTEER_AREAS } from '../../data/sihliData';
 import { SafeImage } from '../ui/BrandMark';
 
 export type SheetMode = 'post' | 'wedding' | 'job' | 'volunteer';
@@ -18,6 +18,7 @@ interface CreateSheetModalProps {
   onClose: () => void;
   defaultMode?: SheetMode;
   photoOnly?: boolean;
+  volunteerAreas?: string[];
   onPublishPost: (content: string, location: string, image?: string) => void;
   onSubmitWeddingRequest: (payload: {
     title: string;
@@ -49,6 +50,7 @@ export function CreateSheetModal({
   onClose,
   defaultMode = 'post',
   photoOnly = false,
+  volunteerAreas = INITIAL_VOLUNTEER_AREAS,
   onPublishPost,
   onSubmitWeddingRequest,
   onSubmitJobProposal,
@@ -57,8 +59,8 @@ export function CreateSheetModal({
 }: CreateSheetModalProps) {
   const [mode, setMode] = useState<SheetMode>(photoOnly ? 'post' : defaultMode);
   const [content, setContent] = useState('');
-  const [location, setLocation] = useState('Yukarı Mahalle');
-  const [selectedPhoto, setSelectedPhoto] = useState<string>(HERO_MOUNTAIN_IMAGE);
+  const [location, setLocation] = useState('');
+  const [selectedPhoto, setSelectedPhoto] = useState<string>('');
 
   // Wedding fields
   const [wedTitle, setWedTitle] = useState('');
@@ -80,11 +82,17 @@ export function CreateSheetModal({
 
   // Volunteer / Support fields
   const [volMode, setVolMode] = useState<'volunteer' | 'support'>('volunteer');
-  const [volArea, setVolArea] = useState('Gençlik & Etkinlik Koordinasyonu');
+  const [volArea, setVolArea] = useState(volunteerAreas[0] || '');
   const [volNote, setVolNote] = useState('');
   const [supTitle, setSupTitle] = useState('');
 
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (volunteerAreas.length > 0 && !volunteerAreas.includes(volArea)) {
+      setVolArea(volunteerAreas[0]);
+    }
+  }, [volunteerAreas, volArea]);
 
   if (!open) return null;
 
@@ -113,8 +121,10 @@ export function CreateSheetModal({
         setError('Lütfen fotoğrafınız için kısa bir açıklama yazın.');
         return;
       }
-      onPublishPost(content.trim(), location.trim() || 'Şıhlı Merkez', selectedPhoto || undefined);
+      onPublishPost(content.trim(), location.trim() || 'Şıhlı', selectedPhoto || undefined);
       setContent('');
+      setLocation('');
+      setSelectedPhoto('');
       onClose();
       return;
     }
@@ -289,9 +299,9 @@ export function CreateSheetModal({
                   </div>
                 )}
 
-                <label className="min-h-[44px] w-full mb-2.5 rounded-xl border border-dashed border-[#981F35]/40 bg-[#981F35]/5 hover:bg-[#981F35]/10 text-[#981F35] text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors">
+                <label className="min-h-[44px] w-full rounded-xl border border-dashed border-[#981F35]/40 bg-[#981F35]/5 hover:bg-[#981F35]/10 text-[#981F35] text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors">
                   <ImagePlus className="w-4 h-4" />
-                  <span>Cihazdan / Galeriden Fotoğraf Seç</span>
+                  <span>{selectedPhoto ? 'Farklı Fotoğraf Seç' : 'Cihazdan / Galeriden Fotoğraf Seç'}</span>
                   <input
                     type="file"
                     accept="image/*"
@@ -299,31 +309,6 @@ export function CreateSheetModal({
                     className="sr-only"
                   />
                 </label>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPhoto(HERO_MOUNTAIN_IMAGE)}
-                    className={`min-h-[38px] rounded-xl border text-xs font-medium cursor-pointer ${
-                      selectedPhoto === HERO_MOUNTAIN_IMAGE
-                        ? 'border-[#981F35] bg-[#981F35]/8 text-[#981F35]'
-                        : 'border-[#ECECEF] dark:border-[#2A2D36] text-[#85858B] dark:text-[#A1A5B0]'
-                    }`}
-                  >
-                    Vadi Manzarası
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPhoto(CULTURE_BANNER_IMAGE)}
-                    className={`min-h-[38px] rounded-xl border text-xs font-medium cursor-pointer ${
-                      selectedPhoto === CULTURE_BANNER_IMAGE
-                        ? 'border-[#981F35] bg-[#981F35]/8 text-[#981F35]'
-                        : 'border-[#ECECEF] dark:border-[#2A2D36] text-[#85858B] dark:text-[#A1A5B0]'
-                    }`}
-                  >
-                    Köy Meydanı
-                  </button>
-                </div>
               </div>
 
               <div>
@@ -334,7 +319,7 @@ export function CreateSheetModal({
                   type="text"
                   value={location}
                   onChange={(e) => setLocation(e.target.value)}
-                  placeholder="Örn: Yukarı Mahalle"
+                  placeholder="Konum veya mahalle yazın (isteğe bağlı)"
                   className="w-full min-h-[44px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3.5 text-sm text-[#202124] dark:text-[#F3F4F6] dark:placeholder:text-[#717682] focus:outline-none focus:border-[#981F35] focus:bg-white dark:focus:bg-[#16181D]"
                 />
               </div>
@@ -592,11 +577,11 @@ export function CreateSheetModal({
                     onChange={(e) => setVolArea(e.target.value)}
                     className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
                   >
-                    <option value="Gençlik & Etkinlik Koordinasyonu">Gençlik & Etkinlik Koordinasyonu</option>
-                    <option value="Taziye & Cenaze Hizmetleri">Taziye & Cenaze Hizmetleri</option>
-                    <option value="Sağlık & Yaşlı Ziyareti">Sağlık & Yaşlı Ziyareti</option>
-                    <option value="Eğitim & Öğrenci Burs Komisyonu">Eğitim & Öğrenci Burs Komisyonu</option>
-                    <option value="Köy Çevre & Fidan Dikimi">Köy Çevre & Fidan Dikimi</option>
+                    {volunteerAreas.map((area) => (
+                      <option key={area} value={area}>
+                        {area}
+                      </option>
+                    ))}
                   </select>
                 </div>
               ) : (
@@ -608,7 +593,7 @@ export function CreateSheetModal({
                     type="text"
                     value={supTitle}
                     onChange={(e) => setSupTitle(e.target.value)}
-                    placeholder="Örn: Köy meydanı aydınlatma önerisi"
+                    placeholder="Talep veya öneri başlığını yazın"
                     className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3.5 text-sm text-[#202124] dark:text-[#F3F4F6] dark:placeholder:text-[#717682] focus:outline-none focus:border-[#981F35]"
                   />
                 </div>

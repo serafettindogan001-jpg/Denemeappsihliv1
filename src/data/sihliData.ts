@@ -136,6 +136,7 @@ export const INITIAL_PROMO_SLIDES: PromoSlide[] = [
     ctaLabel: 'Etkinlik Detayları',
     targetTab: 'announcements',
     image: CULTURE_BANNER_IMAGE,
+    published: true,
   },
   {
     id: 'slide-2',
@@ -145,6 +146,7 @@ export const INITIAL_PROMO_SLIDES: PromoSlide[] = [
     ctaLabel: 'Store’a Git',
     targetTab: 'store',
     image: PRODUCT_MUG_IMAGE,
+    published: true,
   },
   {
     id: 'slide-3',
@@ -154,6 +156,7 @@ export const INITIAL_PROMO_SLIDES: PromoSlide[] = [
     ctaLabel: 'Hizmetlere Git',
     targetTab: 'services',
     image: HERO_MOUNTAIN_IMAGE,
+    published: true,
   },
 ];
 
@@ -468,13 +471,21 @@ export const INITIAL_EVENT_APPLICATIONS: EventApplication[] = [
   },
 ];
 
+export const INITIAL_VOLUNTEER_AREAS: string[] = [
+  'Gençlik & Etkinlik Koordinasyonu',
+  'Taziye & Cenaze Hizmetleri',
+  'Sağlık & Yaşlı Ziyareti',
+  'Eğitim & Öğrenci Burs Komisyonu',
+  'Köy Çevre & Fidan Dikimi',
+];
+
 export const INITIAL_VOLUNTEERS: VolunteerApplication[] = [
   {
     id: 'vol-1',
     fullName: 'Selim Aydın',
     phone: '0535 612 90 44',
     neighborhood: 'Yukarı Mahalle',
-    skillArea: 'Gençlik Organizasyonu & Doğa',
+    skillArea: 'Gençlik & Etkinlik Koordinasyonu',
     note: 'Hafta sonu fidan dikimi ve gezi koordinasyonunda aktif görev alabilirim.',
     status: 'Onaylandı',
     dateLabel: '25 Kasım 2026',
@@ -494,7 +505,7 @@ export const INITIAL_VOLUNTEERS: VolunteerApplication[] = [
     fullName: 'Emre Arslan',
     phone: '0541 280 55 18',
     neighborhood: 'Orta Mahalle',
-    skillArea: 'Taziye & Yemek Dağıtımı',
+    skillArea: 'Taziye & Cenaze Hizmetleri',
     note: 'Taziye ve cenaze günlerinde servis ve düzen organizasyonuna katılabilirim.',
     status: 'Bekliyor',
     dateLabel: '30 Kasım 2026',

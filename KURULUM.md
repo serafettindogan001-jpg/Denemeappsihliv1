@@ -1,12 +1,14 @@
 # Şıhlı Yardımlaşma ve Dayanışma Derneği — Sıfırdan Android APK Kurulumu
 
-Bu proje tek adımlı kurulum dosyaları veya GitHub Actions ile doğrudan **Android APK** paketine dönüştürülecek şekilde sıfırdan hazırlanmıştır.
+Bu depo, **GitHub Actions** veya yerel bilgisayar üzerinden sıfırdan hata vermeden **Android APK** derleyecek şekilde tüm kurulum dosyalarıyla birlikte hazırlanmıştır.
 
 ---
 
-## 1. GitHub Üzerinden Otomatik APK Alma
+## 1. GitHub Üzerinden Otomatik APK Alma (Önerilen)
 
-Projeyi GitHub deponuza yüklediğinizde `.github/workflows/build-apk.yml` otomatik olarak çalışır (veya **Actions → Sihli Dernegi - Android APK Kurulumu → Run workflow** ile manuel başlatılır). İşlem tamamlandığında **Artifacts** bölümünden `sihli-dernegi-apk` (`app-debug.apk`) dosyasını telefonunuza indirebilirsiniz.
+1. Depodaki tüm dosyaları (`.github/`, `scripts/`, `src/assets/image/`, `kurulum-apk.sh`, `kurulum-apk.bat`, `.gitattributes`, `.npmrc`, `package.json`, `capacitor.config.json`) GitHub deponuza yükleyin.
+2. Kod gönderdiğinizde (veya GitHub üzerinde **Actions → Sihli Dernegi - Android APK Kurulumu → Run workflow** butonuna tıkladığınızda) kurulum otomatik başlar.
+3. İşlem tamamlandığında sayfadaki **Artifacts → sihli-dernegi-apk** bağlantısından `app-debug.apk` dosyasını indirip Android telefonunuza kurabilirsiniz.
 
 ---
 
@@ -20,10 +22,11 @@ Bilgisayarınızda **Node.js (v20+)**, **Java JDK 17** ve **Android SDK (API 34)
   chmod +x kurulum-apk.sh && ./kurulum-apk.sh
   ```
 
-### Kurulum Akışı Neleri Yapar?
-1. Sabitlenmiş Capacitor 6 Android eklentilerini (`StatusBar`, `SplashScreen`, `LocalNotifications`) ve proje paketlerini yükler.
-2. Tüm görselleri ve uygulama kodunu `dist/` içine paketler.
-3. Tam oturan dernek logosunu ve tüm uygulama görsellerini (`src/assets/image/`) Android uygulama ikonu ve açılış ekranı boyutlarına dönüştürür.
-4. `scripts/configure-android.mjs` ile tam ekran dışı görünümü (`windowFullscreen=false`, `setDecorFitsSystemWindows=true`) uygular; üst saat ve pil simgeleri aydınlık modda siyah, karanlık modda beyaz olarak net görünür, alt sistem tuşları serbest kalır.
-5. `AndroidManifest.xml` içine kilit ekranı ve zamanlanmış bildirim izinlerini (`POST_NOTIFICATIONS`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`, `WAKE_LOCK`, `VIBRATE`) ekler.
-6. `android/app/build/outputs/apk/debug/app-debug.apk` çıktısını üretir.
+---
+
+## 3. Dahil Edilen Sistem ve Özellikler
+
+- **Türkçe Karakter Uyumlu Excel (.xlsx):** Yönetici panelindeki tüm "Excel'e Aktar" ve "Raporlar" butonları doğrudan gerçek OOXML `.xlsx` formatında dosya üretir; `ğ, ü, ş, ı, İ, ö, ç` harfleri bozulmaz, telefon numaralarının başındaki `0` korunur. Android APK üzerinde doğrudan İndirilenler klasörüne kaydedilip paylaşım/açma menüsü açılır.
+- **Görsel Paketi (`src/assets/image/`):** Uygulamadaki tüm görseller, logo, sponsor görselleri, bildirim rozeti ve launcher ikonları tek klasörde toplanmıştır.
+- **Tam Ekran Olmayan Android Görünümü:** Üst saat/pil çubuğu aydınlık/karanlık moda göre yüksek kontrastlı çalışır, alt navigasyon tuşları görünür kalır.
+- **Kilit Ekranı Bildirimleri:** Zamanlanmış veya anlık bildirimler telefona düşer ve bildirime dokunulunca ilgili uygulama ekranına yönlendirir.

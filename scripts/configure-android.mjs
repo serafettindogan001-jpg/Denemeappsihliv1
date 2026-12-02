@@ -207,20 +207,35 @@ fs.writeFileSync(path.join(valuesV23Dir, 'styles.xml'), v23StylesXml);
 fs.writeFileSync(path.join(valuesV27Dir, 'styles.xml'), v27StylesXml);
 fs.writeFileSync(path.join(valuesV29Dir, 'styles.xml'), v29StylesXml);
 
-// 5. Write null-safe MainActivity.java so non-fullscreen status bar, clock, battery & nav keys are always shown & contrasted
+// 5. Write null-safe MainActivity.java so non-fullscreen status bar, clock, battery, nav keys & native Excel/CSV export always work
 fs.mkdirSync(path.dirname(mainActivityPath), { recursive: true });
 const mainActivityJava = `package org.sihli.dernek;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Base64;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import android.widget.Toast;
+import androidx.core.content.FileProvider;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 
 public class MainActivity extends BridgeActivity {
 
@@ -229,6 +244,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         applyInitialSystemBars();
         enforceVisibleSystemBars();
+        registerExportBridge();
     }
 
     @Override
@@ -242,6 +258,105 @@ public class MainActivity extends BridgeActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             enforceVisibleSystemBars();
+        }
+    }
+
+    private void registerExportBridge() {
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                WebView webView = this.bridge.getWebView();
+                webView.addJavascriptInterface(new NativeExportBridge(), "SihliNativeExport");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private class NativeExportBridge {
+        @JavascriptInterface
+        public boolean saveAndOpenFile(final String fileName, final String mimeType, final String base64Content) {
+            try {
+                final String safeName = (fileName == null || fileName.trim().isEmpty())
+                    ? "Sihli_Rapor.xlsx"
+                    : fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+                final String safeMime = (mimeType == null || mimeType.trim().isEmpty())
+                    ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    : mimeType;
+                final byte[] bytes = Base64.decode(base64Content, Base64.DEFAULT);
+
+                final File cacheFile = new File(getCacheDir(), safeName);
+                try (FileOutputStream fos = new FileOutputStream(cacheFile)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        ContentResolver resolver = getContentResolver();
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                        values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                        Uri dlUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        if (dlUri != null) {
+                            try (OutputStream os = resolver.openOutputStream(dlUri)) {
+                                if (os != null) {
+                                    os.write(bytes);
+                                    os.flush();
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                } else {
+                    try {
+                        File extDownloads = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                        if (extDownloads != null) {
+                            extDownloads.mkdirs();
+                            try (FileOutputStream fos = new FileOutputStream(new File(extDownloads, safeName))) {
+                                fos.write(bytes);
+                                fos.flush();
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            Toast.makeText(
+                                MainActivity.this,
+                                safeName + " \\u0130ndirilenler klas\\u00f6r\\u00fcne kaydedildi.",
+                                Toast.LENGTH_LONG
+                            ).show();
+
+                            Uri shareUri = FileProvider.getUriForFile(
+                                MainActivity.this,
+                                getPackageName() + ".fileprovider",
+                                cacheFile
+                            );
+
+                            try {
+                                Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+                                viewIntent.setDataAndType(shareUri, safeMime);
+                                viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                                startActivity(Intent.createChooser(viewIntent, safeName));
+                            } catch (Throwable viewError) {
+                                Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                                sendIntent.setType(safeMime);
+                                sendIntent.putExtra(Intent.EXTRA_STREAM, shareUri);
+                                sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                startActivity(Intent.createChooser(sendIntent, safeName));
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
         }
     }
 
@@ -297,7 +412,29 @@ public class MainActivity extends BridgeActivity {
 `;
 fs.writeFileSync(mainActivityPath, mainActivityJava);
 
-// 6. Patch AndroidManifest.xml with safe notification / lock-screen permissions and adjustResize
+// 6. Ensure file_paths.xml supports cache, files, and external paths for FileProvider (.xlsx / .csv sharing)
+const xmlDir = path.join(androidResDir, 'xml');
+fs.mkdirSync(xmlDir, { recursive: true });
+fs.writeFileSync(
+  path.join(xmlDir, 'file_paths.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="my_cache_images" path="." />
+    <files-path name="my_files" path="." />
+    <external-path name="my_images" path="." />
+    <external-files-path name="my_external_files" path="." />
+</paths>
+`
+);
+
+// 7. Write android/local.properties when ANDROID_HOME / ANDROID_SDK_ROOT is defined
+const sdkDirEnv = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+if (sdkDirEnv && fs.existsSync(sdkDirEnv)) {
+  const normalizedSdk = sdkDirEnv.replace(/\\/g, '\\\\');
+  fs.writeFileSync(path.join(rootDir, 'android', 'local.properties'), `sdk.dir=${normalizedSdk}\n`);
+}
+
+// 8. Patch AndroidManifest.xml with safe notification / lock-screen permissions, FileProvider queries, and adjustResize
 // Note: Omit restricted USE_EXACT_ALARM (Android 14+ blocks non-calendar/alarm apps on many OEMs);
 // LocalNotificationManager safely handles SCHEDULE_EXACT_ALARM with automatic fallback.
 if (fs.existsSync(manifestPath)) {
@@ -319,6 +456,12 @@ if (fs.existsSync(manifestPath)) {
       );
     }
   }
+  if (!manifestXml.includes('<queries>')) {
+    manifestXml = manifestXml.replace(
+      '</manifest>',
+      `    <queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:mimeType="*/*" />\n        </intent>\n        <intent>\n            <action android:name="android.intent.action.SEND" />\n            <data android:mimeType="*/*" />\n        </intent>\n    </queries>\n</manifest>`
+    );
+  }
   if (!manifestXml.includes('android:windowSoftInputMode')) {
     manifestXml = manifestXml.replace(
       'android:name=".MainActivity"',
@@ -328,4 +471,4 @@ if (fs.existsSync(manifestPath)) {
   fs.writeFileSync(manifestPath, manifestXml);
 }
 
-console.log('Android gorunum (saat/pil/tuslar), launcher ikonu, MainActivity ve bildirim izinleri basariyla islendi.');
+console.log('Android gorunum (saat/pil/tuslar), launcher ikonu, MainActivity, Excel FileProvider ve bildirim izinleri basariyla islendi.');

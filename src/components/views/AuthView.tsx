@@ -391,7 +391,7 @@ export function AuthView({
                       required
                       value={loginPhone}
                       onChange={(e) => setLoginPhone(e.target.value)}
-                      placeholder="05XX XXX XX XX"
+                      placeholder="Telefon numaranız"
                       className="w-full min-h-[44px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] pl-10 pr-3.5 text-sm font-mono tabular-nums text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35] focus:bg-white dark:focus:bg-[#191B20]"
                     />
                   </div>
@@ -421,7 +421,7 @@ export function AuthView({
                         required
                         value={loginPassword}
                         onChange={(e) => setLoginPassword(e.target.value)}
-                        placeholder="••••••"
+                        placeholder="Şifreniz"
                         className="w-full min-h-[44px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] pl-10 pr-10 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35] focus:bg-white dark:focus:bg-[#191B20]"
                       />
                       <button
@@ -530,7 +530,7 @@ export function AuthView({
                       required
                       value={regFirstName}
                       onChange={(e) => setRegFirstName(e.target.value)}
-                      placeholder="Örn: Mustafa"
+                      placeholder="Adınız"
                       className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35] focus:bg-white dark:focus:bg-[#191B20]"
                     />
                   </div>
@@ -543,7 +543,7 @@ export function AuthView({
                       required
                       value={regLastName}
                       onChange={(e) => setRegLastName(e.target.value)}
-                      placeholder="Örn: Demir"
+                      placeholder="Soyadınız"
                       className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35] focus:bg-white dark:focus:bg-[#191B20]"
                     />
                   </div>
@@ -561,7 +561,7 @@ export function AuthView({
                       required
                       value={regPhone}
                       onChange={(e) => setRegPhone(e.target.value)}
-                      placeholder="05XX XXX XX XX"
+                      placeholder="Telefon numaranız"
                       className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] pl-10 pr-3.5 text-sm font-mono tabular-nums text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35] focus:bg-white dark:focus:bg-[#191B20]"
                     />
                   </div>
@@ -579,7 +579,7 @@ export function AuthView({
                       required
                       value={regVillageAddress}
                       onChange={(e) => setRegVillageAddress(e.target.value)}
-                      placeholder="Örn: Şıhlı Köyü / Akçatekir Mevkii"
+                      placeholder="Köy ikametgah adresiniz"
                       className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] pl-10 pr-3.5 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35] focus:bg-white dark:focus:bg-[#191B20]"
                     />
                   </div>
@@ -597,7 +597,7 @@ export function AuthView({
                       required
                       value={regAdanaAddress}
                       onChange={(e) => setRegAdanaAddress(e.target.value)}
-                      placeholder="Örn: Akçatur Mah. 12045 Sk. Seyhan / Adana"
+                      placeholder="Adana ikametgah adresiniz"
                       className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] pl-10 pr-3.5 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35] focus:bg-white dark:focus:bg-[#191B20]"
                     />
                   </div>

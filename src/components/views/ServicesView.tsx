@@ -60,6 +60,7 @@ import {
   ABB_405_OFFICIAL_URL,
   CULTURE_BANNER_IMAGE,
   HERO_MOUNTAIN_IMAGE,
+  INITIAL_VOLUNTEER_AREAS,
   MEMBER_AVATAR_IMAGE,
   SIHLI_LOGO_IMAGE,
 } from '../../data/sihliData';
@@ -170,6 +171,7 @@ interface ServicesViewProps {
   jobApplications: JobApplicationRecord[];
   contactMessages: ContactMessageRecord[];
   volunteers: VolunteerApplication[];
+  volunteerAreas?: string[];
   aidRequests: AidRequestRecord[];
   posts: CommunityPost[];
   blockedUsers: string[];
@@ -272,6 +274,7 @@ export function ServicesView({
   jobApplications,
   contactMessages,
   volunteers,
+  volunteerAreas = INITIAL_VOLUNTEER_AREAS,
   aidRequests,
   posts,
   blockedUsers,
@@ -333,8 +336,14 @@ export function ServicesView({
   const [contactMessage, setContactMessage] = useState('');
 
   // Volunteer form state
-  const [volSkillArea, setVolSkillArea] = useState('Gençlik & Etkinlik Koordinasyonu');
+  const [volSkillArea, setVolSkillArea] = useState(volunteerAreas[0] || '');
   const [volDetailNote, setVolDetailNote] = useState('');
+
+  useEffect(() => {
+    if (volunteerAreas.length > 0 && !volunteerAreas.includes(volSkillArea)) {
+      setVolSkillArea(volunteerAreas[0]);
+    }
+  }, [volunteerAreas, volSkillArea]);
 
   // Aid request form state
   const [aidCategory, setAidCategory] = useState('Eğitim & Öğrenci Bursu');
@@ -772,24 +781,37 @@ export function ServicesView({
             aria-label="Başvuru ve iletişim menüsü"
             className="bg-white dark:bg-[#191B20] rounded-3xl border border-[#ECECEF] dark:border-[#2A2D36] divide-y divide-[#ECECEF] dark:divide-[#2A2D36] overflow-hidden shadow-xs"
           >
-            {PRIMARY_MENU_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => openMenuTab(item.id)}
-                className="w-full min-h-[58px] px-5 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-[#F7F7F5] dark:hover:bg-[#23262E] active:bg-[#ECECEF]/60 transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-3.5 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-[#981F35]/10 dark:bg-[#981F35]/20 text-[#981F35] dark:text-[#E56B7F] flex items-center justify-center shrink-0">
-                    {item.icon}
+            {PRIMARY_MENU_ITEMS.map((item) => {
+              const itemBadge =
+                item.id === 'volunteer' && visibleVolunteers.length > 0
+                  ? visibleVolunteers.length
+                  : 0;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => openMenuTab(item.id)}
+                  className="w-full min-h-[58px] px-5 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-[#F7F7F5] dark:hover:bg-[#23262E] active:bg-[#ECECEF]/60 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-3.5 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-[#981F35]/10 dark:bg-[#981F35]/20 text-[#981F35] dark:text-[#E56B7F] flex items-center justify-center shrink-0">
+                      {item.icon}
+                    </span>
+                    <span className="font-display text-[15px] font-semibold text-[#202124] dark:text-[#F3F4F6] leading-snug">
+                      {item.label}
+                    </span>
                   </span>
-                  <span className="font-display text-[15px] font-semibold text-[#202124] dark:text-[#F3F4F6] leading-snug">
-                    {item.label}
+                  <span className="flex items-center gap-2 shrink-0">
+                    {itemBadge > 0 && (
+                      <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-[#25865B]/12 dark:bg-[#25865B]/25 text-[#25865B] dark:text-[#4ADE80] text-[11px] font-bold tabular-nums flex items-center justify-center">
+                        {itemBadge}
+                      </span>
+                    )}
+                    <ChevronRight className="w-4 h-4 text-[#85858B] dark:text-[#A1A5B0]" />
                   </span>
-                </span>
-                <ChevronRight className="w-4 h-4 text-[#85858B] dark:text-[#A1A5B0] shrink-0" />
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </nav>
 
           {/* Association & Village Services Vertical List */}
@@ -1171,11 +1193,11 @@ export function ServicesView({
                 onChange={(e) => setVolSkillArea(e.target.value)}
                 className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
               >
-                <option value="Gençlik & Etkinlik Koordinasyonu">Gençlik & Etkinlik Koordinasyonu</option>
-                <option value="Taziye & Cenaze Hizmetleri">Taziye & Cenaze Hizmetleri</option>
-                <option value="Sağlık & Yaşlı Ziyareti">Sağlık & Yaşlı Ziyareti</option>
-                <option value="Eğitim & Öğrenci Burs Komisyonu">Eğitim & Öğrenci Burs Komisyonu</option>
-                <option value="Köy Çevre & Fidan Dikimi">Köy Çevre & Fidan Dikimi</option>
+                {volunteerAreas.map((area) => (
+                  <option key={area} value={area}>
+                    {area}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -1421,18 +1443,14 @@ export function ServicesView({
                 onClick={() => {
                   setVolunteerSent(true);
                   onSubmitVolunteer({
-                    skillArea: 'Genel Dernek Faaliyetleri',
+                    skillArea: volunteerAreas[0] || 'Genel Dernek Faaliyetleri',
                     note: 'Dernek Hakkında bölümünden gönüllü başvurusu gönderildi.',
                   });
+                  openMenuTab('volunteer');
                 }}
-                disabled={volunteerSent}
-                className={`min-h-[44px] px-5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                  volunteerSent
-                    ? 'bg-[#25865B] text-white'
-                    : 'bg-[#981F35] hover:bg-[#681525] text-white'
-                }`}
+                className="min-h-[44px] px-5 rounded-xl bg-[#981F35] hover:bg-[#681525] text-white text-xs font-semibold transition-colors cursor-pointer"
               >
-                {volunteerSent ? 'Gönüllü Kaydınız Alındı' : 'Dernek Gönüllüsü Ol'}
+                {volunteerSent ? 'Gönüllülük Başvurularım' : 'Dernek Gönüllüsü Ol'}
               </button>
               <button
                 type="button"

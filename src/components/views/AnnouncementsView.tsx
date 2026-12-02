@@ -17,6 +17,7 @@ import {
 interface AnnouncementsViewProps {
   announcements: AnnouncementItem[];
   eventApplications: EventApplication[];
+  readAnnouncementIds?: string[];
   memberName: string;
   onSelectAnnouncement: (item: AnnouncementItem) => void;
 }
@@ -34,6 +35,7 @@ const FILTERS: { id: FilterOption; label: string; icon: ReactNode }[] = [
 export function AnnouncementsView({
   announcements,
   eventApplications,
+  readAnnouncementIds = [],
   memberName,
   onSelectAnnouncement,
 }: AnnouncementsViewProps) {
@@ -129,14 +131,23 @@ export function AnnouncementsView({
                 a.eventId === item.id &&
                 a.applicantName.toLowerCase() === memberName.toLowerCase()
             );
+            const isUnread = !readAnnouncementIds.includes(item.id);
             return (
-              <AnnouncementCard
-                key={item.id}
-                item={item}
-                approvedCount={approvedCount}
-                myApplication={myApp}
-                onSelect={onSelectAnnouncement}
-              />
+              <div key={item.id} className="relative">
+                {isUnread && (
+                  <span
+                    aria-label="Okunmamış duyuru"
+                    title="Okunmamış"
+                    className="pointer-events-none absolute top-2.5 right-2.5 z-10 w-2.5 h-2.5 rounded-full bg-[#981F35] ring-2 ring-white dark:ring-[#191B20]"
+                  />
+                )}
+                <AnnouncementCard
+                  item={item}
+                  approvedCount={approvedCount}
+                  myApplication={myApp}
+                  onSelect={onSelectAnnouncement}
+                />
+              </div>
             );
           })}
         </div>

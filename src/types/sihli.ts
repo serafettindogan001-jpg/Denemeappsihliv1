@@ -285,6 +285,7 @@ export interface PromoSlide {
   ctaLabel: string;
   targetTab: NavTab;
   image?: string;
+  published?: boolean;
 }
 
 export interface AdBannerItem {

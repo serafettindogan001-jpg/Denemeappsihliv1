@@ -23,7 +23,9 @@ import {
   INITIAL_POSTS,
   INITIAL_PRODUCTS,
   INITIAL_PROMO_SLIDES,
+  INITIAL_VOLUNTEER_AREAS,
   INITIAL_VOLUNTEERS,
+  HERO_MOUNTAIN_IMAGE,
   MEMBER_AVATAR_IMAGE,
   resolveLocalAssetUrl,
 } from './data/sihliData';
@@ -58,6 +60,7 @@ import type {
   OrderRecord,
   PaymentMethod,
   PrayerLocationState,
+  PromoSlide,
   ReportRecord,
   ScheduledNotificationRecord,
   ServicePanelTab,
@@ -199,11 +202,69 @@ export default function App() {
   const [contactMessages, setContactMessages] = useState<ContactMessageRecord[]>(
     INITIAL_CONTACT_MESSAGES
   );
-  const [volunteers, setVolunteers] = useState<VolunteerApplication[]>(INITIAL_VOLUNTEERS);
+  const [volunteers, setVolunteers] = useState<VolunteerApplication[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-volunteers-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as VolunteerApplication[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return INITIAL_VOLUNTEERS;
+  });
+  const [volunteerAreas, setVolunteerAreas] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-volunteer-areas-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as string[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return INITIAL_VOLUNTEER_AREAS;
+  });
   const [aidRequests, setAidRequests] = useState<AidRequestRecord[]>(INITIAL_AID_REQUESTS);
   const [busSchedules, setBusSchedules] = useState<BusScheduleRow[]>(INITIAL_BUS_SCHEDULES);
   const [dolmusStops, setDolmusStops] = useState<DolmusStopRecord[]>(INITIAL_DOLMUS_STOPS);
-  const [adBanners, setAdBanners] = useState<AdBannerItem[]>(INITIAL_AD_BANNERS);
+  const [promoSlides, setPromoSlides] = useState<PromoSlide[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-promo-slides-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as PromoSlide[];
+        if (Array.isArray(parsed)) {
+          return parsed.map((slide) => ({
+            ...slide,
+            image: resolveLocalAssetUrl(slide.image, HERO_MOUNTAIN_IMAGE),
+            published: slide.published !== false,
+          }));
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return INITIAL_PROMO_SLIDES;
+  });
+  const [adBanners, setAdBanners] = useState<AdBannerItem[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-ad-banners-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as AdBannerItem[];
+        if (Array.isArray(parsed)) {
+          return parsed.map((ad) => ({
+            ...ad,
+            logoImage: ad.logoImage ? resolveLocalAssetUrl(ad.logoImage) : undefined,
+            backgroundImage: resolveLocalAssetUrl(ad.backgroundImage, HERO_MOUNTAIN_IMAGE),
+          }));
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return INITIAL_AD_BANNERS;
+  });
   const [posts, setPosts] = useState<CommunityPost[]>(INITIAL_POSTS);
   const [galleryPhotos, setGalleryPhotos] = useState<GalleryPhoto[]>(INITIAL_GALLERY_PHOTOS);
   const [lugatEntries, setLugatEntries] = useState<LugatEntry[]>(INITIAL_LUGAT);
@@ -235,7 +296,30 @@ export default function App() {
   const [products, setProducts] = useState<StoreProduct[]>(INITIAL_PRODUCTS);
   const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
   const [members, setMembers] = useState<MemberRecord[]>(INITIAL_MEMBERS);
-  const [notifications, setNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<AppNotification[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-notifications-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as AppNotification[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return INITIAL_NOTIFICATIONS;
+  });
+  const [readAnnouncementIds, setReadAnnouncementIds] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-read-announcements-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as string[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
   const [scheduledNotifications, setScheduledNotifications] = useState<
     ScheduledNotificationRecord[]
   >(() => {
@@ -331,9 +415,60 @@ export default function App() {
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const dispatchedNotifIdsRef = useRef<Set<string>>(
-    new Set(INITIAL_NOTIFICATIONS.map((n) => n.id))
+    new Set(notifications.map((n) => n.id))
   );
   const pendingNotificationTabRef = useRef<NavTab | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sihli-notifications-v1', JSON.stringify(notifications));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [notifications]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'sihli-read-announcements-v1',
+        JSON.stringify(readAnnouncementIds)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [readAnnouncementIds]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sihli-volunteers-v1', JSON.stringify(volunteers));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [volunteers]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sihli-volunteer-areas-v1', JSON.stringify(volunteerAreas));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [volunteerAreas]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sihli-promo-slides-v1', JSON.stringify(promoSlides));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [promoSlides]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sihli-ad-banners-v1', JSON.stringify(adBanners));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [adBanners]);
 
   // Dispatch every newly pushed notification to phone notification shade & lock screen
   useEffect(() => {
@@ -1154,22 +1289,66 @@ export default function App() {
     [session, showToast]
   );
 
+  const handleSelectAnnouncement = useCallback((item: AnnouncementItem) => {
+    setSelectedAnnouncement(item);
+    setReadAnnouncementIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
+  }, []);
+
   const handleSubmitVolunteer = useCallback(
     (payload: { skillArea: string; note: string }) => {
       const newVol: VolunteerApplication = {
         id: `vol-${Date.now()}`,
-        fullName: session?.fullName || 'Üye',
+        fullName: formatPersonName(session?.fullName || 'Üye'),
         phone: session?.phone || '-',
         neighborhood: session?.neighborhood || 'Şıhlı',
         skillArea: payload.skillArea,
         note: payload.note,
         status: 'Bekliyor',
-        dateLabel: '30 Kasım 2026',
+        dateLabel: formatTurkishTimestamp(new Date()),
       };
       setVolunteers((prev) => [newVol, ...prev]);
-      showToast('Gönüllülük başvurunuz yönetici paneline iletildi.');
+      showToast('Gönüllülük başvurunuz alındı ve ekranınıza eklendi.');
     },
     [session, showToast]
+  );
+
+  const handleAddVolunteerArea = useCallback(
+    (area: string) => {
+      const cleaned = area.trim();
+      if (!cleaned) return;
+      if (volunteerAreas.some((a) => a.toLowerCase() === cleaned.toLowerCase())) {
+        showToast('Bu gönüllülük alanı zaten listede mevcut.');
+        return;
+      }
+      setVolunteerAreas((prev) => [...prev, cleaned]);
+      showToast(`"${cleaned}" gönüllülük alanı eklendi.`);
+    },
+    [showToast, volunteerAreas]
+  );
+
+  const handleUpdateVolunteerArea = useCallback(
+    (oldArea: string, nextArea: string) => {
+      const cleaned = nextArea.trim();
+      if (!cleaned) return;
+      setVolunteerAreas((prev) => prev.map((a) => (a === oldArea ? cleaned : a)));
+      setVolunteers((prev) =>
+        prev.map((v) => (v.skillArea === oldArea ? { ...v, skillArea: cleaned } : v))
+      );
+      showToast(`"${cleaned}" olarak güncellendi.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteVolunteerArea = useCallback(
+    (area: string) => {
+      if (volunteerAreas.length <= 1) {
+        showToast('En az bir gönüllülük alanı aktif kalmalıdır.');
+        return;
+      }
+      setVolunteerAreas((prev) => prev.filter((a) => a !== area));
+      showToast(`"${area}" gönüllülük alanı kaldırıldı.`);
+    },
+    [showToast, volunteerAreas.length]
   );
 
   const handleSubmitEventApplication = useCallback(
@@ -2202,10 +2381,64 @@ export default function App() {
     [showToast]
   );
 
+  const handleUpdateAdBanner = useCallback(
+    (updated: AdBannerItem) => {
+      setAdBanners((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      showToast(`${updated.sponsorName} reklamı güncellendi.`);
+    },
+    [showToast]
+  );
+
   const handleDeleteAdBanner = useCallback(
     (id: string) => {
       setAdBanners((prev) => prev.filter((a) => a.id !== id));
       showToast('Sponsor reklamı kaldırıldı.');
+    },
+    [showToast]
+  );
+
+  const handleAddPromoSlide = useCallback(
+    (slide: Omit<PromoSlide, 'id'>) => {
+      const isPublished = slide.published !== false;
+      setPromoSlides((prev) => [{ ...slide, published: isPublished, id: `slide-${Date.now()}` }, ...prev]);
+      showToast(
+        isPublished
+          ? `"${slide.title}" reklamı ana sayfada yayınlandı.`
+          : `"${slide.title}" reklam taslak olarak kaydedildi.`
+      );
+    },
+    [showToast]
+  );
+
+  const handleUpdatePromoSlide = useCallback(
+    (updated: PromoSlide) => {
+      setPromoSlides((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      showToast(`"${updated.title}" reklam içeriği güncellendi.`);
+    },
+    [showToast]
+  );
+
+  const handleTogglePromoSlidePublish = useCallback(
+    (id: string) => {
+      const target = promoSlides.find((s) => s.id === id);
+      if (!target) return;
+      const nextPublished = !(target.published !== false);
+      setPromoSlides((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, published: nextPublished } : s))
+      );
+      showToast(
+        nextPublished
+          ? `"${target.title}" reklamı tekrar yayına alındı.`
+          : `"${target.title}" reklamı yayından kaldırıldı.`
+      );
+    },
+    [promoSlides, showToast]
+  );
+
+  const handleDeletePromoSlide = useCallback(
+    (id: string) => {
+      setPromoSlides((prev) => prev.filter((s) => s.id !== id));
+      showToast('Reklam bannerı tamamen silindi.');
     },
     [showToast]
   );
@@ -2348,8 +2581,11 @@ export default function App() {
   };
   const visibleNotifications = notifications.filter(isNotificationVisibleToSession);
   const unreadNotifications = visibleNotifications.filter((n) => !n.read).length;
-  const publishedCount = announcements.filter(
+  const publishedApprovedAnnouncements = announcements.filter(
     (a) => a.published && a.approvalStatus === 'approved'
+  );
+  const unreadAnnouncements = publishedApprovedAnnouncements.filter(
+    (a) => !readAnnouncementIds.includes(a.id)
   ).length;
   const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
   const firstName = formatPersonName(session.fullName.split(' ')[0] || session.fullName);
@@ -2367,7 +2603,7 @@ export default function App() {
         onOpenNotifications={() => setNotificationsModalOpen(true)}
         onOpenCart={() => setCartModalOpen(true)}
         unreadNotifications={unreadNotifications}
-        unreadAnnouncements={publishedCount}
+        unreadAnnouncements={unreadAnnouncements}
         cartCount={cartCount}
         memberName={session.fullName}
         memberAvatar={session.avatar}
@@ -2376,7 +2612,7 @@ export default function App() {
           <HomeView
             memberFirstName={firstName}
             memberFullName={session.fullName}
-            slides={INITIAL_PROMO_SLIDES}
+            slides={promoSlides.filter((slide) => slide.published !== false)}
             adBanners={adBanners}
             announcements={announcements}
             eventApplications={eventApplications}
@@ -2387,7 +2623,7 @@ export default function App() {
             socialMedia={socialMedia}
             prayerLocation={prayerLocation}
             onNavigate={handleNavigate}
-            onSelectAnnouncement={setSelectedAnnouncement}
+            onSelectAnnouncement={handleSelectAnnouncement}
             onSelectSponsor={setSelectedSponsor}
             onToggleLike={handleToggleLike}
             onOpenPhotoShare={handleOpenPhotoShare}
@@ -2408,6 +2644,7 @@ export default function App() {
             jobApplications={jobApplications}
             contactMessages={contactMessages}
             volunteers={volunteers}
+            volunteerAreas={volunteerAreas}
             aidRequests={aidRequests}
             posts={posts}
             galleryPhotos={galleryPhotos}
@@ -2423,7 +2660,7 @@ export default function App() {
             adBanners={adBanners}
             socialMedia={socialMedia}
             blockedUsers={blockedUsers}
-            onSelectAnnouncement={setSelectedAnnouncement}
+            onSelectAnnouncement={handleSelectAnnouncement}
             onSelectSponsor={setSelectedSponsor}
             onAddAdBanner={handleAddAdBanner}
             onSubmitJobApplication={handleSubmitJobApplication}
@@ -2467,8 +2704,9 @@ export default function App() {
           <AnnouncementsView
             announcements={announcements}
             eventApplications={eventApplications}
+            readAnnouncementIds={readAnnouncementIds}
             memberName={session.fullName}
-            onSelectAnnouncement={setSelectedAnnouncement}
+            onSelectAnnouncement={handleSelectAnnouncement}
           />
         )}
 
@@ -2488,6 +2726,7 @@ export default function App() {
             onToggleNotificationsEnabled={handleToggleNotificationsEnabled}
             orders={orders}
             eventApplications={eventApplications}
+            volunteers={volunteers}
             blockedUsers={blockedUsers}
             onUnblockUser={handleUnblockUser}
             onUpdateProfile={(name, phone, villageAddr, adanaAddr) => {
@@ -2541,11 +2780,20 @@ export default function App() {
             jobApplications={jobApplications}
             contactMessages={contactMessages}
             volunteers={volunteers}
+            volunteerAreas={volunteerAreas}
+            onAddVolunteerArea={handleAddVolunteerArea}
+            onUpdateVolunteerArea={handleUpdateVolunteerArea}
+            onDeleteVolunteerArea={handleDeleteVolunteerArea}
             aidRequests={aidRequests}
             orders={orders}
             products={products}
             busSchedules={busSchedules}
             dolmusStops={dolmusStops}
+            promoSlides={promoSlides}
+            onAddPromoSlide={handleAddPromoSlide}
+            onUpdatePromoSlide={handleUpdatePromoSlide}
+            onTogglePromoSlidePublish={handleTogglePromoSlidePublish}
+            onDeletePromoSlide={handleDeletePromoSlide}
             adBanners={adBanners}
             posts={posts}
             postsCount={posts.length}
@@ -2622,6 +2870,7 @@ export default function App() {
             onUpdateDolmusStop={handleUpdateDolmusStop}
             onDeleteDolmusStop={handleDeleteDolmusStop}
             onAddAdBanner={handleAddAdBanner}
+            onUpdateAdBanner={handleUpdateAdBanner}
             onDeleteAdBanner={handleDeleteAdBanner}
             socialMedia={socialMedia}
             onUpdateSocialMedia={handleUpdateSocialMedia}
@@ -2634,6 +2883,7 @@ export default function App() {
             onReplyVolunteer={handleReplyVolunteer}
             onReplyAidRequest={handleReplyAidRequest}
             onReplyAnnouncement={handleReplyAnnouncement}
+            onNotify={showToast}
           />
         )}
       </AppShell>
@@ -2659,10 +2909,14 @@ export default function App() {
         onClose={() => setCreateModalOpen(false)}
         defaultMode={createDefaultMode}
         photoOnly={createPhotoOnly}
+        volunteerAreas={volunteerAreas}
         onPublishPost={handlePublishPost}
         onSubmitWeddingRequest={handleSubmitWeddingRequest}
         onSubmitJobProposal={handleSubmitJobProposal}
-        onSubmitVolunteer={handleSubmitVolunteer}
+        onSubmitVolunteer={(payload) => {
+          handleSubmitVolunteer(payload);
+          handleNavigate('services', 'volunteer');
+        }}
         onSubmitRequest={handleSubmitRequest}
       />
 
@@ -2705,7 +2959,7 @@ export default function App() {
         posts={posts}
         blockedUsers={blockedUsers}
         products={products}
-        onSelectAnnouncement={(item) => setSelectedAnnouncement(item)}
+        onSelectAnnouncement={handleSelectAnnouncement}
         onSelectPost={() => handleNavigate('services', 'community')}
         onSelectProduct={() => handleNavigate('store')}
         onAddToCart={handleAddToCart}

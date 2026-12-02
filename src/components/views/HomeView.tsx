@@ -112,7 +112,8 @@ export function HomeView({
   const [slideIdx, setSlideIdx] = useState(0);
   const [quoteIdx, setQuoteIdx] = useState(0);
   const [now, setNow] = useState(() => new Date());
-  const currentSlide = slides[slideIdx] || slides[0];
+  const safeSlideIdx = slides.length > 0 ? slideIdx % slides.length : 0;
+  const currentSlide = slides[safeSlideIdx];
   const currentReflection = HERITAGE_REFLECTIONS[quoteIdx % HERITAGE_REFLECTIONS.length];
 
   useEffect(() => {
@@ -126,7 +127,7 @@ export function HomeView({
       setSlideIdx((prev) => (prev + 1) % slides.length);
     }, 6000);
     return () => window.clearInterval(timer);
-  }, [slides.length, slideIdx]);
+  }, [slides.length, safeSlideIdx]);
 
   const publishedAnnouncements = sortAnnouncementsNewestFirst(
     announcements.filter((a) => a.published && a.approvalStatus === 'approved')
@@ -464,7 +465,7 @@ export function HomeView({
                     aria-label={`${idx + 1}. slayta git`}
                     onClick={() => setSlideIdx(idx)}
                     className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                      idx === slideIdx ? 'w-5 bg-[#981F35]' : 'w-1.5 bg-[#ECECEF] dark:bg-[#2A2D36] hover:bg-[#85858B]/40'
+                      idx === safeSlideIdx ? 'w-5 bg-[#981F35]' : 'w-1.5 bg-[#ECECEF] dark:bg-[#2A2D36] hover:bg-[#85858B]/40'
                     }`}
                   />
                 ))}
@@ -480,7 +481,7 @@ export function HomeView({
                   <ChevronLeft className="w-4 h-4" />
                 </button>
                 <span className="text-[11px] font-mono tabular-nums text-[#85858B] dark:text-[#A1A5B0] px-1">
-                  {slideIdx + 1}/{slides.length}
+                  {safeSlideIdx + 1}/{slides.length}
                 </span>
                 <button
                   type="button"

@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  HandHeart,
   KeyRound,
   LogOut,
   MapPin,
@@ -24,7 +25,7 @@ import {
   UserX,
   XCircle,
 } from 'lucide-react';
-import type { EventApplication, OrderRecord } from '../../types/sihli';
+import type { EventApplication, OrderRecord, VolunteerApplication } from '../../types/sihli';
 import { MEMBER_AVATAR_IMAGE } from '../../data/sihliData';
 import { formatPersonName } from '../../utils/text';
 import { usePWAInstall } from '../../utils/mobileSystem';
@@ -52,6 +53,7 @@ interface ProfileViewProps {
   onToggleNotificationsEnabled?: () => void;
   orders: OrderRecord[];
   eventApplications: EventApplication[];
+  volunteers?: VolunteerApplication[];
   blockedUsers: string[];
   onUnblockUser: (authorName: string) => void;
   onUpdateProfile: (
@@ -85,6 +87,7 @@ export function ProfileView({
   onToggleNotificationsEnabled,
   orders,
   eventApplications,
+  volunteers = [],
   blockedUsers,
   onUnblockUser,
   onUpdateProfile,
@@ -850,6 +853,75 @@ export function ProfileView({
               </div>
             )}
           </section>
+
+          {(() => {
+            const normDigits = (v: string) => v.replace(/\D/g, '');
+            const myDigits = normDigits(memberPhone);
+            const myVolunteers = isAdmin
+              ? volunteers
+              : volunteers.filter(
+                  (v) =>
+                    (myDigits && v.phone && normDigits(v.phone) === myDigits) ||
+                    v.fullName.trim().toLowerCase() === memberName.trim().toLowerCase()
+                );
+            return (
+              <section className="bg-white dark:bg-[#191B20] rounded-3xl border border-[#ECECEF] dark:border-[#2A2D36] p-5 sm:p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <HandHeart className="w-5 h-5 text-[#25865B] dark:text-[#4ADE80]" />
+                    <h3 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
+                      Gönüllülük Başvurularım
+                    </h3>
+                  </div>
+                  <span className="text-xs text-[#85858B] dark:text-[#A1A5B0] tabular-nums">
+                    {myVolunteers.length} başvuru
+                  </span>
+                </div>
+
+                {myVolunteers.length === 0 ? (
+                  <p className="text-sm text-[#85858B] dark:text-[#A1A5B0] py-2">
+                    Henüz gönderilmiş gönüllülük başvurunuz bulunmuyor.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#ECECEF] dark:divide-[#2A2D36]">
+                    {myVolunteers.map((v) => (
+                      <div key={v.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-sm font-semibold text-[#202124] dark:text-[#F3F4F6] break-words leading-snug">
+                            {v.skillArea}
+                          </p>
+                          <span
+                            className={`text-xs font-semibold flex items-center gap-1 shrink-0 ${
+                              v.status === 'Onaylandı'
+                                ? 'text-[#25865B] dark:text-[#4ADE80]'
+                                : v.status === 'Reddedildi'
+                                ? 'text-[#C9364B] dark:text-[#FB7185]'
+                                : 'text-[#981F35] dark:text-[#E56B7F]'
+                            }`}
+                          >
+                            {v.status === 'Onaylandı' ? (
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            ) : v.status === 'Reddedildi' ? (
+                              <XCircle className="w-3.5 h-3.5" />
+                            ) : (
+                              <Clock className="w-3.5 h-3.5" />
+                            )}
+                            <span>{v.status}</span>
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#85858B] dark:text-[#A1A5B0] leading-relaxed">
+                          {v.note}
+                        </p>
+                        <p className="text-[11px] text-[#85858B] dark:text-[#A1A5B0]">
+                          {v.dateLabel}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
 
           {(() => {
             const normDigits = (v: string) => v.replace(/\D/g, '');

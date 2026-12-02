@@ -47,14 +47,27 @@ jobs:
           fi
 
       - name: Bagimliliklari Yukle ve Tip Kontrolu Yap
+        shell: bash
         run: |
           npm install --legacy-peer-deps
           npm run lint
 
-      - name: Sifirdan APK Kurulumunu Calistir
+      - name: Gorselleri ve Web Paketini Dogrula
+        shell: bash
         run: |
+          for f in icon-only.png icon-foreground.png icon-background.png splash.png splash-dark.png sihli-logo.png pwa-badge-96x96.png; do
+            test -f "src/assets/image/${f}" || { echo "Eksik gorsel: src/assets/image/${f}"; exit 1; }
+          done
+          npm run build
+
+      - name: Sifirdan APK Kurulumunu Calistir
+        shell: bash
+        run: |
+          sed -i 's/\r$//' kurulum-apk.sh
           chmod +x kurulum-apk.sh
           ./kurulum-apk.sh
+          test -f android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Hazir Android APK Dosyasini Yukle
         uses: actions/upload-artifact@v4
@@ -63,3 +76,13 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Kurulum Ozetini Yazdir
+        if: success()
+        shell: bash
+        run: |
+          {
+            echo "## Sihli Dernegi Android APK Hazir"
+            echo "- Web paketi, gorseller (\`src/assets/image/\`) ve Android yapilandirmasi basariyla derlendi."
+            echo "- Yukaridaki **Artifacts -> sihli-dernegi-apk** bolumunden \`app-debug.apk\` dosyasini indirebilirsiniz."
+          } >> "$GITHUB_STEP_SUMMARY"

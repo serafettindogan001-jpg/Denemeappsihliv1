@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -18,6 +18,8 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   Flag,
@@ -76,6 +78,7 @@ import type {
   MemberRecord,
   NavTab,
   OrderRecord,
+  PromoSlide,
   ReportRecord,
   ScheduledNotificationRecord,
   SocialMediaConfig,
@@ -95,6 +98,7 @@ import {
   DASHBOARD_WEEKLY_SERIES,
   DEFAULT_10_EVENT_QUESTIONS,
   HERO_MOUNTAIN_IMAGE,
+  INITIAL_VOLUNTEER_AREAS,
   MEMBER_AVATAR_IMAGE,
   PRODUCT_MUG_IMAGE,
   PRODUCT_TSHIRT_IMAGE,
@@ -118,11 +122,20 @@ interface DashboardViewProps {
   jobApplications: JobApplicationRecord[];
   contactMessages: ContactMessageRecord[];
   volunteers: VolunteerApplication[];
+  volunteerAreas?: string[];
+  onAddVolunteerArea?: (area: string) => void;
+  onUpdateVolunteerArea?: (oldArea: string, nextArea: string) => void;
+  onDeleteVolunteerArea?: (area: string) => void;
   aidRequests: AidRequestRecord[];
   orders: OrderRecord[];
   products: StoreProduct[];
   busSchedules: BusScheduleRow[];
   dolmusStops: DolmusStopRecord[];
+  promoSlides?: PromoSlide[];
+  onAddPromoSlide?: (slide: Omit<PromoSlide, 'id'>) => void;
+  onUpdatePromoSlide?: (slide: PromoSlide) => void;
+  onTogglePromoSlidePublish?: (id: string) => void;
+  onDeletePromoSlide?: (id: string) => void;
   adBanners: AdBannerItem[];
   posts: CommunityPost[];
   postsCount: number;
@@ -202,6 +215,7 @@ interface DashboardViewProps {
   onUpdateDolmusStop: (stop: DolmusStopRecord) => void;
   onDeleteDolmusStop: (id: string) => void;
   onAddAdBanner: (ad: Omit<AdBannerItem, 'id'>) => void;
+  onUpdateAdBanner?: (ad: AdBannerItem) => void;
   onDeleteAdBanner: (id: string) => void;
   socialMedia: SocialMediaConfig;
   onUpdateSocialMedia: (next: SocialMediaConfig) => void;
@@ -221,6 +235,7 @@ interface DashboardViewProps {
   onReplyVolunteer: (volId: string, text: string) => void;
   onReplyAidRequest: (reqId: string, text: string) => void;
   onReplyAnnouncement: (annId: string, text: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
 type DashboardSection =
@@ -234,6 +249,7 @@ type DashboardSection =
   | 'content'
   | 'reports'
   | 'transport'
+  | 'promoBanner'
   | 'sponsors'
   | 'socialMedia';
 
@@ -274,11 +290,20 @@ export function DashboardView({
   jobApplications,
   contactMessages,
   volunteers,
+  volunteerAreas = INITIAL_VOLUNTEER_AREAS,
+  onAddVolunteerArea,
+  onUpdateVolunteerArea,
+  onDeleteVolunteerArea,
   aidRequests,
   orders,
   products,
   busSchedules,
   dolmusStops,
+  promoSlides = [],
+  onAddPromoSlide,
+  onUpdatePromoSlide,
+  onTogglePromoSlidePublish,
+  onDeletePromoSlide,
   adBanners,
   posts,
   postsCount,
@@ -355,6 +380,7 @@ export function DashboardView({
   onUpdateDolmusStop,
   onDeleteDolmusStop,
   onAddAdBanner,
+  onUpdateAdBanner,
   onDeleteAdBanner,
   socialMedia,
   onUpdateSocialMedia,
@@ -367,6 +393,7 @@ export function DashboardView({
   onReplyVolunteer,
   onReplyAidRequest,
   onReplyAnnouncement,
+  onNotify,
 }: DashboardViewProps) {
   const [section, setSection] = useState<DashboardSection>('overview');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -540,6 +567,7 @@ export function DashboardView({
   const [newDolmusNote, setNewDolmusNote] = useState('15 dk arayla · Akçatur Hattı');
 
   // Sponsor / Ad Banner editor state
+  const [editingSponsorId, setEditingSponsorId] = useState<string | null>(null);
   const [spName, setSpName] = useState('');
   const [spSector, setSpSector] = useState('');
   const [spHeadline, setSpHeadline] = useState('');
@@ -549,6 +577,22 @@ export function DashboardView({
   const [spSlotLabel, setSpSlotLabel] = useState('Sponsor Reklamı');
   const [spLogo, setSpLogo] = useState<string>(SIHLI_LOGO_IMAGE);
   const [spBackground, setSpBackground] = useState(CULTURE_BANNER_IMAGE);
+
+  // YouTube-adjacent Promo Banner slider editor state
+  const promoFormRef = useRef<HTMLFormElement | null>(null);
+  const [editingPromoId, setEditingPromoId] = useState<string | null>(null);
+  const [promoKicker, setPromoKicker] = useState('');
+  const [promoTitle, setPromoTitle] = useState('');
+  const [promoSubtitle, setPromoSubtitle] = useState('');
+  const [promoCtaLabel, setPromoCtaLabel] = useState('Detayları Gör');
+  const [promoTargetTab, setPromoTargetTab] = useState<NavTab>('announcements');
+  const [promoImage, setPromoImage] = useState<string>(CULTURE_BANNER_IMAGE);
+  const [promoPublished, setPromoPublished] = useState<boolean>(true);
+
+  // Volunteer Areas editor state
+  const [newVolAreaInput, setNewVolAreaInput] = useState('');
+  const [editingVolAreaOld, setEditingVolAreaOld] = useState<string | null>(null);
+  const [editingVolAreaDraft, setEditingVolAreaDraft] = useState('');
 
   // Derived metrics & "Eksikleri Gör"
   const activeMembersCount = members.filter(
@@ -1449,13 +1493,32 @@ export function DashboardView({
     [announcements, aidRequests, contactMessages, jobApplications, volunteers]
   );
 
+  const handleExportExcel = (filenameBase: string, sheet: ExcelSheetData) => {
+    const res = downloadExcelWorkbook(filenameBase, [sheet]);
+    onNotify?.(
+      res.ok
+        ? `"${res.filename}" Excel (.xlsx) dosyası indirildi.`
+        : 'Excel dosyası indirilemedi. Lütfen cihaz izinlerini kontrol edin.'
+    );
+  };
+
   const handleExportCsv = (filenameBase: string, sheet: ExcelSheetData) => {
-    downloadCsvFile(filenameBase, sheet);
+    const res = downloadCsvFile(filenameBase, sheet);
+    onNotify?.(
+      res.ok
+        ? `"${res.filename}" dosyası indirildi.`
+        : 'Dosya indirilemedi. Lütfen cihaz izinlerini kontrol edin.'
+    );
   };
 
   const handleDownloadSingleReport = (tab: ReportTab) => {
     const sheet = reportSheets[tab];
-    downloadExcelWorkbook(`Sihli_${sheet.name}`, [sheet]);
+    const res = downloadExcelWorkbook(`Sihli_${sheet.name}`, [sheet]);
+    onNotify?.(
+      res.ok
+        ? `"${res.filename}" Excel dosyası indirildi.`
+        : 'Excel dosyası indirilemedi. Lütfen cihaz izinlerini kontrol edin.'
+    );
   };
 
   const handleDownloadFullWorkbook = () => {
@@ -1468,7 +1531,12 @@ export function DashboardView({
       reportSheets.support,
       reportSheets.products,
     ];
-    downloadExcelWorkbook('Sihli_Dernegi_Tum_Raporlar', allSheets);
+    const res = downloadExcelWorkbook('Sihli_Dernegi_Tum_Raporlar', allSheets);
+    onNotify?.(
+      res.ok
+        ? `"${res.filename}" Excel dosyası indirildi.`
+        : 'Excel dosyası indirilemedi. Lütfen cihaz izinlerini kontrol edin.'
+    );
   };
 
   const handleSponsorImageUpload = (
@@ -1486,10 +1554,36 @@ export function DashboardView({
     reader.readAsDataURL(file);
   };
 
+  const resetSponsorForm = () => {
+    setEditingSponsorId(null);
+    setSpName('');
+    setSpSector('');
+    setSpHeadline('');
+    setSpDesc('');
+    setSpContact('');
+    setSpLocation('');
+    setSpSlotLabel('Sponsor Reklamı');
+    setSpLogo(SIHLI_LOGO_IMAGE);
+    setSpBackground(CULTURE_BANNER_IMAGE);
+  };
+
+  const handleStartEditSponsor = (ad: AdBannerItem) => {
+    setEditingSponsorId(ad.id);
+    setSpName(ad.sponsorName);
+    setSpSector(ad.sector);
+    setSpHeadline(ad.headline);
+    setSpDesc(ad.description);
+    setSpContact(ad.contactInfo);
+    setSpLocation(ad.location);
+    setSpSlotLabel(ad.slotLabel || 'Sponsor Reklamı');
+    setSpLogo(ad.logoImage || SIHLI_LOGO_IMAGE);
+    setSpBackground(ad.backgroundImage || CULTURE_BANNER_IMAGE);
+  };
+
   const handleAddSponsorSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!spName.trim() || !spSector.trim() || !spHeadline.trim()) return;
-    onAddAdBanner({
+    const payload: Omit<AdBannerItem, 'id'> = {
       sponsorName: spName.trim(),
       sector: spSector.trim(),
       logoImage: spLogo || undefined,
@@ -1503,16 +1597,62 @@ export function DashboardView({
       ctaLabel: 'Sponsor Sayfası',
       slotLabel: spSlotLabel.trim() || 'Sponsor Reklamı',
       tone: 'dark',
-    });
-    setSpName('');
-    setSpSector('');
-    setSpHeadline('');
-    setSpDesc('');
-    setSpContact('');
-    setSpLocation('');
+    };
+    if (editingSponsorId && onUpdateAdBanner) {
+      onUpdateAdBanner({ ...payload, id: editingSponsorId });
+    } else {
+      onAddAdBanner(payload);
+    }
+    resetSponsorForm();
+  };
+
+  const resetPromoForm = () => {
+    setEditingPromoId(null);
+    setPromoKicker('');
+    setPromoTitle('');
+    setPromoSubtitle('');
+    setPromoCtaLabel('Detayları Gör');
+    setPromoTargetTab('announcements');
+    setPromoImage(CULTURE_BANNER_IMAGE);
+    setPromoPublished(true);
+  };
+
+  const handleStartEditPromo = (slide: PromoSlide) => {
+    setEditingPromoId(slide.id);
+    setPromoKicker(slide.kicker);
+    setPromoTitle(slide.title);
+    setPromoSubtitle(slide.subtitle);
+    setPromoCtaLabel(slide.ctaLabel);
+    setPromoTargetTab(slide.targetTab);
+    setPromoImage(slide.image || CULTURE_BANNER_IMAGE);
+    setPromoPublished(slide.published !== false);
+    window.setTimeout(() => {
+      promoFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+  };
+
+  const handlePromoSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!promoTitle.trim() || !promoSubtitle.trim()) return;
+    const payload: Omit<PromoSlide, 'id'> = {
+      kicker: promoKicker.trim() || 'Dernek Duyurusu & Reklam',
+      title: promoTitle.trim(),
+      subtitle: promoSubtitle.trim(),
+      ctaLabel: promoCtaLabel.trim() || 'Detayları Gör',
+      targetTab: promoTargetTab,
+      image: promoImage || CULTURE_BANNER_IMAGE,
+      published: promoPublished,
+    };
+    if (editingPromoId && onUpdatePromoSlide) {
+      onUpdatePromoSlide({ ...payload, id: editingPromoId });
+    } else {
+      onAddPromoSlide?.(payload);
+    }
+    resetPromoForm();
   };
 
   const pendingScheduledCount = scheduledNotifications.filter((n) => n.status === 'Bekliyor').length;
+  const activePromoCount = promoSlides.filter((s) => s.published !== false).length;
 
   const navItems: {
     id: DashboardSection;
@@ -1531,7 +1671,8 @@ export function DashboardView({
     { id: 'content', label: 'Müzik, Sözlük, Galeri, Telefon & Hakkında', shortLabel: 'İçerik', icon: <BookOpen className="w-4 h-4" /> },
     { id: 'reports', label: 'Raporlama & Excel', shortLabel: 'Rapor', icon: <FileSpreadsheet className="w-4 h-4" /> },
     { id: 'transport', label: '405 & Dolmuşlar', shortLabel: 'Ulaşım', icon: <Bus className="w-4 h-4" /> },
-    { id: 'sponsors', label: 'Sponsor & Reklamlar', shortLabel: 'Sponsor', icon: <Sparkles className="w-4 h-4" /> },
+    { id: 'promoBanner', label: 'Ana Sayfa Reklam Bannerı', shortLabel: 'Reklam Banner', icon: <ImagePlus className="w-4 h-4" />, badge: activePromoCount },
+    { id: 'sponsors', label: 'Sponsor Reklamları', shortLabel: 'Sponsor', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'socialMedia', label: 'Sosyal Medya & YouTube', shortLabel: 'Sosyal Medya', icon: <InstagramIcon className="w-4 h-4" /> },
   ];
 
@@ -1720,7 +1861,7 @@ export function DashboardView({
 
               {/* EKSİKLERİ GÖR PANELİ */}
               <section className="bg-white dark:bg-[#191B20] rounded-3xl border border-[#ECECEF] dark:border-[#2A2D36] p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <AlertTriangle className="w-5 h-5 text-[#981F35] dark:text-[#E56B7F]" />
                     <div>
@@ -1732,6 +1873,14 @@ export function DashboardView({
                       </p>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection('promoBanner')}
+                    className="min-h-[36px] px-3 rounded-xl bg-[#981F35]/10 dark:bg-[#981F35]/20 text-[#981F35] dark:text-[#E56B7F] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#981F35]/15 cursor-pointer"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    <span>Ana Sayfa Reklam Bannerı ({activePromoCount})</span>
+                  </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1967,7 +2116,7 @@ export function DashboardView({
                       <button
                         type="button"
                         onClick={() =>
-                          handleExportCsv('Sihli_Dugun_Duyuru_Basvurulari', applicationCsvSheets.weddings)
+                          handleExportExcel('Sihli_Dugun_Duyuru_Basvurulari', applicationCsvSheets.weddings)
                         }
                         className="min-h-[38px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                       >
@@ -2100,7 +2249,7 @@ export function DashboardView({
                     <button
                       type="button"
                       onClick={() =>
-                        handleExportCsv('Sihli_Is_Ilani_Duyurulari', applicationCsvSheets.jobs)
+                        handleExportExcel('Sihli_Is_Ilani_Duyurulari', applicationCsvSheets.jobs)
                       }
                       className="min-h-[38px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -2220,7 +2369,7 @@ export function DashboardView({
                     <button
                       type="button"
                       onClick={() =>
-                        handleExportCsv('Sihli_Is_Basvurulari', applicationCsvSheets.jobApps)
+                        handleExportExcel('Sihli_Is_Basvurulari', applicationCsvSheets.jobApps)
                       }
                       className="min-h-[38px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -2306,7 +2455,7 @@ export function DashboardView({
                     <button
                       type="button"
                       onClick={() =>
-                        handleExportCsv('Sihli_Iletisim_Mesajlari', applicationCsvSheets.contacts)
+                        handleExportExcel('Sihli_Iletisim_Mesajlari', applicationCsvSheets.contacts)
                       }
                       className="min-h-[38px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -2366,17 +2515,123 @@ export function DashboardView({
                 </div>
               )}
 
-              {/* Gönüllülük Başvuruları Kontrolü */}
+              {/* Gönüllülük Başvuruları Kontrolü + Gönüllülük Alanları Yönetimi */}
               {approvalSubTab === 'volunteers' && (
-                <div className="space-y-3">
+                <div className="space-y-4">
+                  {/* Gönüllülük Alanları Düzenleme */}
+                  <div className="bg-white dark:bg-[#191B20] rounded-2xl border border-[#ECECEF] dark:border-[#2A2D36] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-display text-sm font-bold text-[#202124] dark:text-[#F3F4F6]">
+                          Gönüllülük Alanları Yönetimi
+                        </h3>
+                        <p className="text-[11px] text-[#85858B] dark:text-[#A1A5B0]">
+                          Üyelerin başvuru formunda seçebileceği gönüllülük alanlarını ekleyin, düzenleyin veya kaldırın.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={newVolAreaInput}
+                        onChange={(e) => setNewVolAreaInput(e.target.value)}
+                        placeholder="Yeni gönüllülük alanı adı yazın..."
+                        className="flex-1 min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-xs text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newVolAreaInput.trim()) return;
+                          onAddVolunteerArea?.(newVolAreaInput);
+                          setNewVolAreaInput('');
+                        }}
+                        className="min-h-[40px] px-3.5 rounded-xl bg-[#981F35] hover:bg-[#681525] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Alan Ekle</span>
+                      </button>
+                    </div>
+
+                    <div className="divide-y divide-[#ECECEF] dark:divide-[#2A2D36] border-t border-[#ECECEF] dark:border-[#2A2D36]">
+                      {volunteerAreas.map((area) => {
+                        const isEditing = editingVolAreaOld === area;
+                        return (
+                          <div
+                            key={area}
+                            className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            {isEditing ? (
+                              <div className="flex-1 flex items-center gap-2 min-w-0">
+                                <input
+                                  type="text"
+                                  value={editingVolAreaDraft}
+                                  onChange={(e) => setEditingVolAreaDraft(e.target.value)}
+                                  className="flex-1 min-h-[36px] rounded-lg border border-[#981F35] bg-[#F7F7F5] dark:bg-[#111215] px-2.5 text-xs text-[#202124] dark:text-[#F3F4F6] focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (editingVolAreaDraft.trim()) {
+                                      onUpdateVolunteerArea?.(area, editingVolAreaDraft);
+                                    }
+                                    setEditingVolAreaOld(null);
+                                  }}
+                                  className="min-h-[36px] px-3 rounded-lg bg-[#25865B] text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  Kaydet
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingVolAreaOld(null)}
+                                  className="min-h-[36px] px-2.5 rounded-lg border border-[#ECECEF] dark:border-[#2A2D36] text-xs font-semibold text-[#85858B] cursor-pointer"
+                                >
+                                  İptal
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <span className="text-xs font-semibold text-[#202124] dark:text-[#F3F4F6]">
+                                  {area}
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingVolAreaOld(area);
+                                      setEditingVolAreaDraft(area);
+                                    }}
+                                    className="min-h-[32px] px-2.5 rounded-lg border border-[#ECECEF] dark:border-[#2A2D36] text-[11px] font-semibold text-[#202124] dark:text-[#F3F4F6] inline-flex items-center gap-1 hover:bg-[#F7F7F5] dark:hover:bg-[#23262E] cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span>Düzenle</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteVolunteerArea?.(area)}
+                                    aria-label={`${area} alanını sil`}
+                                    className="min-h-[32px] px-2.5 rounded-lg border border-[#ECECEF] dark:border-[#2A2D36] text-[11px] font-semibold text-[#C9364B] hover:bg-[#C9364B]/8 inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Kaldır</span>
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="font-display text-sm font-bold text-[#202124] dark:text-[#F3F4F6]">
-                      Dernek Gönüllülük Başvuruları
+                      Dernek Gönüllülük Başvuruları ({volunteers.length})
                     </h2>
                     <button
                       type="button"
                       onClick={() =>
-                        handleExportCsv('Sihli_Gonulluluk_Basvurulari', applicationCsvSheets.volunteers)
+                        handleExportExcel('Sihli_Gonulluluk_Basvurulari', applicationCsvSheets.volunteers)
                       }
                       className="min-h-[38px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -2462,7 +2717,7 @@ export function DashboardView({
                     <button
                       type="button"
                       onClick={() =>
-                        handleExportCsv('Sihli_Yardim_Talepleri', applicationCsvSheets.aid)
+                        handleExportExcel('Sihli_Yardim_Talepleri', applicationCsvSheets.aid)
                       }
                       className="min-h-[38px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -2563,7 +2818,7 @@ export function DashboardView({
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleExportCsv('Sihli_Uyeler', reportSheets.members)}
+                      onClick={() => handleExportExcel('Sihli_Uyeler', reportSheets.members)}
                       className="min-h-[38px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
                     >
                       <Download className="w-3.5 h-3.5" />
@@ -3128,7 +3383,7 @@ export function DashboardView({
                   <button
                     type="button"
                     onClick={() =>
-                      handleExportCsv('Sihli_Etkinlik_Basvurulari', reportSheets.events)
+                      handleExportExcel('Sihli_Etkinlik_Basvurulari', reportSheets.events)
                     }
                     className="min-h-[42px] px-3.5 rounded-xl border border-[#25865B] text-[#25865B] dark:text-[#4ADE80] hover:bg-[#25865B]/10 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
@@ -3466,7 +3721,7 @@ export function DashboardView({
                   <button
                     type="button"
                     onClick={() =>
-                      handleExportCsv('Sihli_Duyuru_Ve_Ilanlar', reportSheets.announcements)
+                      handleExportExcel('Sihli_Duyuru_Ve_Ilanlar', reportSheets.announcements)
                     }
                     className="min-h-[42px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
@@ -3783,19 +4038,19 @@ export function DashboardView({
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => handleExportCsv('Sihli_Siparisler', reportSheets.orders)}
+                    onClick={() => handleExportExcel('Sihli_Siparisler', reportSheets.orders)}
                     className="min-h-[38px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Excel&apos;e Aktar</span>
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>Excel&apos;e Aktar (.xlsx)</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDownloadSingleReport('orders')}
+                    onClick={() => handleExportCsv('Sihli_Siparisler', reportSheets.orders)}
                     className="min-h-[38px] px-3 rounded-xl border border-[#25865B]/40 text-[#25865B] dark:text-[#4ADE80] hover:bg-[#25865B]/10 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    <span>.xls İndir</span>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV İndir</span>
                   </button>
                   <span className="font-mono text-xs font-semibold text-[#981F35] dark:text-[#E56B7F] tabular-nums">
                     {orders.length} Sipariş
@@ -4262,12 +4517,12 @@ export function DashboardView({
                     Store Ürün Listesi ({products.length})
                   </h3>
                   <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">
-                    Tüm aktif ve tükenen ürünleri CSV formatında dışa aktarabilirsiniz.
+                    Tüm aktif ve tükenen ürünleri Türkçe karakter uyumlu Excel (.xlsx) formatında dışa aktarabilirsiniz.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleExportCsv('Sihli_Store_Urunleri', reportSheets.products)}
+                  onClick={() => handleExportExcel('Sihli_Store_Urunleri', reportSheets.products)}
                   className="min-h-[38px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -4348,10 +4603,10 @@ export function DashboardView({
                   </div>
                   <div>
                     <h2 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
-                      Dernek Raporlama & Excel (.xls) Dışa Aktarım
+                      Dernek Raporlama & Excel (.xlsx) Dışa Aktarım
                     </h2>
                     <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">
-                      Üyeler, siparişler, gelir özeti, etkinlikler, yardımlar ve Store ürünlerini tek tıkla Excel’e indirin.
+                      Üyeler, siparişler, gelir özeti, etkinlikler, yardımlar ve Store ürünlerini Türkçe karakterleri bozulmadan tek tıkla Excel’e indirin.
                     </p>
                   </div>
                 </div>
@@ -4362,7 +4617,7 @@ export function DashboardView({
                   className="min-h-[42px] px-4 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   <FileSpreadsheet className="w-4 h-4" />
-                  <span>Tüm Raporları Excel İndir (.xls)</span>
+                  <span>Tüm Raporları Excel İndir (.xlsx)</span>
                 </button>
               </div>
 
@@ -4410,21 +4665,21 @@ export function DashboardView({
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() =>
-                      handleExportCsv(`Sihli_${reportSheets[reportTab].name}`, reportSheets[reportTab])
-                    }
+                    onClick={() => handleDownloadSingleReport(reportTab)}
                     className="min-h-[38px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Excel&apos;e Aktar (CSV)</span>
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>Bu Tabloyu Excel İndir (.xlsx)</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDownloadSingleReport(reportTab)}
+                    onClick={() =>
+                      handleExportCsv(`Sihli_${reportSheets[reportTab].name}`, reportSheets[reportTab])
+                    }
                     className="min-h-[38px] px-3.5 rounded-xl border border-[#25865B] text-[#25865B] dark:text-[#4ADE80] hover:bg-[#25865B]/10 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    <span>Bu Tabloyu .xls İndir</span>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV İndir (.csv)</span>
                   </button>
                 </div>
               </div>
@@ -4850,20 +5105,336 @@ export function DashboardView({
             </div>
           )}
 
-          {/* 7. SPONSOR & REKLAM YÖNETİMİ (LOGO + ARKA PLAN GÖRSELİ YÜKLEMELİ) */}
+          {/* 7A. ANA SAYFA REKLAM BANNERI YÖNETİMİ (YouTube Altı) */}
+          {section === 'promoBanner' && (
+            <div className="space-y-6">
+              <div className="bg-white dark:bg-[#191B20] rounded-3xl border border-[#ECECEF] dark:border-[#2A2D36] p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
+                      Ana Sayfa Reklam Bannerı Yönetimi
+                    </h2>
+                    <p className="text-xs text-[#85858B] dark:text-[#A1A5B0] mt-0.5">
+                      Ana sayfada YouTube bölümünün altında yer alan reklam bannerlarını yayından kaldırabilir, içeriğini düzenleyebilir veya yeni reklam yayınlayabilirsiniz.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 mt-2">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#25865B]/10 text-[#25865B] dark:text-[#4ADE80]">
+                        <Eye className="w-3 h-3" />
+                        {activePromoCount} Yayında
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#ECECEF] dark:bg-[#23262E] text-[#85858B] dark:text-[#A1A5B0]">
+                        <EyeOff className="w-3 h-3" />
+                        {promoSlides.length - activePromoCount} Yayından Kaldırıldı
+                      </span>
+                    </div>
+                  </div>
+                  {editingPromoId ? (
+                    <button
+                      type="button"
+                      onClick={resetPromoForm}
+                      className="min-h-[36px] px-3.5 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-xs font-semibold text-[#85858B] hover:text-[#202124] dark:hover:text-[#F3F4F6] cursor-pointer"
+                    >
+                      Düzenlemeyi İptal Et
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetPromoForm();
+                        promoFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                      className="min-h-[36px] px-3.5 rounded-xl bg-[#981F35] hover:bg-[#681525] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Yeni Reklam Yayınla</span>
+                    </button>
+                  )}
+                </div>
+
+                <form
+                  ref={promoFormRef}
+                  onSubmit={handlePromoSubmit}
+                  className="space-y-3.5 rounded-2xl bg-[#F7F7F5] dark:bg-[#111215] border border-[#ECECEF] dark:border-[#2A2D36] p-4 sm:p-5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-[#981F35] dark:text-[#E56B7F]">
+                      {editingPromoId ? 'Reklam İçeriğini Düzenle' : 'Yeni Reklam Yayınla'}
+                    </p>
+                    {editingPromoId && (
+                      <span className="text-[11px] font-medium text-[#85858B] dark:text-[#A1A5B0]">
+                        Seçili reklam düzenleniyor
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">
+                        Üst Etiket / Kategori
+                      </label>
+                      <input
+                        type="text"
+                        value={promoKicker}
+                        onChange={(e) => setPromoKicker(e.target.value)}
+                        placeholder="Örn: Köy Albümü & Kültür"
+                        className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3 text-xs text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">
+                        Reklam Başlığı
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={promoTitle}
+                        onChange={(e) => setPromoTitle(e.target.value)}
+                        placeholder="Reklam ana başlığını yazın"
+                        className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3 text-xs text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">
+                      Reklam İçeriği / Açıklama
+                    </label>
+                    <textarea
+                      rows={2}
+                      required
+                      value={promoSubtitle}
+                      onChange={(e) => setPromoSubtitle(e.target.value)}
+                      placeholder="Banner üzerinde görünecek tanıtım veya reklam metnini yazın"
+                      className="w-full rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] p-3 text-xs text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">
+                        Buton Yazısı
+                      </label>
+                      <input
+                        type="text"
+                        value={promoCtaLabel}
+                        onChange={(e) => setPromoCtaLabel(e.target.value)}
+                        placeholder="Detayları Gör"
+                        className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3 text-xs text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">
+                        Tıklayınca Açılacak Sayfa
+                      </label>
+                      <select
+                        value={promoTargetTab}
+                        onChange={(e) => setPromoTargetTab(e.target.value as NavTab)}
+                        className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3 text-xs text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
+                      >
+                        <option value="announcements">Duyurular</option>
+                        <option value="store">Store (Mağaza)</option>
+                        <option value="services">Hizmetler</option>
+                        <option value="home">Ana Sayfa</option>
+                        <option value="profile">Profil</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Quick Asset Selector + Upload */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-semibold text-[#85858B] dark:text-[#A1A5B0] mr-1">
+                        Hazır Görseller:
+                      </span>
+                      {STORE_IMAGE_PRESETS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setPromoImage(preset.url)}
+                          className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                            promoImage === preset.url
+                              ? 'border-[#981F35] bg-[#981F35]/10 text-[#981F35] dark:text-[#E56B7F]'
+                              : 'border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] text-[#85858B] dark:text-[#A1A5B0]'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-1">
+                      {promoImage && (
+                        <div className="w-28 h-16 rounded-xl overflow-hidden border border-[#ECECEF] dark:border-[#2A2D36] bg-white shrink-0">
+                          <SafeImage src={promoImage} alt="Banner önizleme" className="w-full h-full object-cover" />
+                        </div>
+                      )}
+                      <label className="flex-1 min-h-[42px] rounded-xl bg-white dark:bg-[#191B20] border border-dashed border-[#981F35]/40 text-xs font-semibold text-[#981F35] dark:text-[#E56B7F] flex items-center justify-center gap-2 cursor-pointer px-3">
+                        <ImagePlus className="w-4 h-4" />
+                        <span>Özel Görsel Yükle / Değiştir</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => handleSponsorImageUpload(e, setPromoImage)}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={promoPublished}
+                        onChange={(e) => setPromoPublished(e.target.checked)}
+                        className="w-4 h-4 rounded accent-[#981F35]"
+                      />
+                      <span className="text-xs font-semibold text-[#202124] dark:text-[#F3F4F6]">
+                        Yayında olsun (Ana sayfada hemen göster)
+                      </span>
+                    </label>
+
+                    <button
+                      type="submit"
+                      className="min-h-[42px] px-5 rounded-xl bg-[#981F35] hover:bg-[#681525] text-white text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      {editingPromoId ? 'İçeriği Kaydet' : 'Yeni Reklam Yayınla'}
+                    </button>
+                  </div>
+                </form>
+
+                {promoSlides.length === 0 ? (
+                  <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">
+                    Henüz eklenmiş reklam bannerı yok. Yukarıdaki formdan yeni reklam yayınlayabilirsiniz.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {promoSlides.map((slide) => {
+                      const isPublished = slide.published !== false;
+                      return (
+                        <div
+                          key={slide.id}
+                          className={`rounded-2xl border overflow-hidden flex flex-col justify-between transition-opacity ${
+                            isPublished
+                              ? 'border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215]'
+                              : 'border-dashed border-[#85858B]/40 bg-[#F7F7F5]/60 dark:bg-[#111215]/60 opacity-85'
+                          }`}
+                        >
+                          <div className="relative h-32 w-full bg-[#1A1B1F]">
+                            <SafeImage
+                              src={slide.image}
+                              alt={slide.title}
+                              className={`w-full h-full object-cover ${isPublished ? 'opacity-85' : 'opacity-45 grayscale'}`}
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
+                            <span
+                              className={`absolute top-2.5 right-2.5 text-[10px] font-bold px-2.5 py-1 rounded-full ${
+                                isPublished
+                                  ? 'bg-[#25865B] text-white'
+                                  : 'bg-[#1A1B1F]/90 text-white/85 border border-white/20'
+                              }`}
+                            >
+                              {isPublished ? 'Yayında' : 'Yayından Kaldırıldı'}
+                            </span>
+                            <div className="absolute bottom-2.5 left-3 right-3 text-white">
+                              <p className="text-[10px] font-semibold text-[#C4A46B]">{slide.kicker}</p>
+                              <p className="font-display text-sm font-bold leading-snug line-clamp-1">{slide.title}</p>
+                            </div>
+                          </div>
+
+                          <div className="p-3.5 space-y-3">
+                            <p className="text-xs text-[#85858B] dark:text-[#A1A5B0] line-clamp-2">{slide.subtitle}</p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditPromo(slide)}
+                                className="flex-1 min-h-[38px] px-2.5 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] text-[#202124] dark:text-[#F3F4F6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>İçeriği Düzenle</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onTogglePromoSlidePublish?.(slide.id)}
+                                className={`flex-1 min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                                  isPublished
+                                    ? 'border-[#C4A46B]/40 bg-[#C4A46B]/10 text-[#8A6D3B] dark:text-[#E8CF9D]'
+                                    : 'border-[#25865B]/40 bg-[#25865B]/10 text-[#25865B] dark:text-[#4ADE80]'
+                                }`}
+                              >
+                                {isPublished ? (
+                                  <>
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                    <span>Yayından Kaldır</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>Yayına Al</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (editingPromoId === slide.id) resetPromoForm();
+                                  onDeletePromoSlide?.(slide.id);
+                                }}
+                                aria-label="Reklamı kalıcı olarak sil"
+                                className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] text-[#C9364B] text-xs font-semibold inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 7B. SPONSOR REKLAMLARI YÖNETİMİ */}
           {section === 'sponsors' && (
             <div className="space-y-6">
+              <div className="rounded-2xl border border-[#981F35]/20 bg-[#981F35]/5 dark:bg-[#981F35]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-[#202124] dark:text-[#F3F4F6]">
+                  Ana sayfadaki YouTube altı reklam bannerlarını düzenlemek veya yayından kaldırmak için{' '}
+                  <strong>Ana Sayfa Reklam Bannerı</strong> bölümünü kullanabilirsiniz.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSection('promoBanner')}
+                  className="min-h-[34px] px-3 rounded-xl bg-[#981F35] text-white text-xs font-semibold cursor-pointer shrink-0"
+                >
+                  Reklam Bannerına Git
+                </button>
+              </div>
+
               <form
                 onSubmit={handleAddSponsorSubmit}
                 className="bg-white dark:bg-[#191B20] rounded-3xl border border-[#ECECEF] dark:border-[#2A2D36] p-5 sm:p-6 space-y-4"
               >
-                <div>
-                  <h2 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
-                    Yeni Sponsor Reklamı Ekle
-                  </h2>
-                  <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">
-                    Sponsor logosu ve arka plan görselini yükleyerek ana sayfada yayınlayın. Üyeler reklama tıkladığında sponsor detay sayfasına yönlenir.
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
+                      {editingSponsorId ? 'Sponsor Reklamını Düzenle' : 'Yeni Sponsor Reklamı Ekle'}
+                    </h2>
+                    <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">
+                      Sponsor logosu ve arka plan görselini yükleyerek ana sayfada yayınlayın. Üyeler reklama tıkladığında sponsor detay sayfasına yönlenir.
+                    </p>
+                  </div>
+                  {editingSponsorId && (
+                    <button
+                      type="button"
+                      onClick={resetSponsorForm}
+                      className="min-h-[34px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-xs font-semibold text-[#85858B] cursor-pointer"
+                    >
+                      İptal Et
+                    </button>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -5001,7 +5572,7 @@ export function DashboardView({
                   type="submit"
                   className="min-h-[44px] px-5 rounded-xl bg-[#981F35] hover:bg-[#681525] text-white text-xs font-semibold cursor-pointer"
                 >
-                  Sponsor Reklamını Yayınla
+                  {editingSponsorId ? 'Sponsor Reklamını Güncelle' : 'Sponsor Reklamını Yayınla'}
                 </button>
               </form>
 
@@ -5047,14 +5618,27 @@ export function DashboardView({
                           <span>{ad.contactInfo}</span>
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteAdBanner(ad.id)}
-                        className="w-full min-h-[38px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#C9364B] hover:bg-[#C9364B]/8 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer mt-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Reklamı Kaldır</span>
-                      </button>
+                      <div className="flex items-center gap-2 mt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditSponsor(ad)}
+                          className="flex-1 min-h-[38px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#202124] dark:text-[#F3F4F6] hover:bg-[#F7F7F5] dark:hover:bg-[#23262E] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Düzenle</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingSponsorId === ad.id) resetSponsorForm();
+                            onDeleteAdBanner(ad.id);
+                          }}
+                          className="flex-1 min-h-[38px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#C9364B] hover:bg-[#C9364B]/8 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Reklamı Kaldır</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
