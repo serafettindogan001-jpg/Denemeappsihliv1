@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sihli-dernek-v2';
+const CACHE_NAME = 'sihli-dernek-v3';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -14,15 +14,19 @@ const PRECACHE_ASSETS = [
 
 const IDB_NAME = 'sihli-notifications-db';
 const IDB_STORE = 'scheduled';
+const MEMBER_WATCH_STORE = 'memberWatch';
 let swScheduleTimer = null;
 
 function openScheduledDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
+    const req = indexedDB.open(IDB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)) {
         db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(MEMBER_WATCH_STORE)) {
+        db.createObjectStore(MEMBER_WATCH_STORE, { keyPath: 'key' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -92,12 +96,79 @@ async function checkDueScheduledInWorker() {
   }
 }
 
+async function readWatchedMember() {
+  try {
+    const db = await openScheduledDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(MEMBER_WATCH_STORE, 'readonly');
+      const req = tx.objectStore(MEMBER_WATCH_STORE).get('active');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function saveWatchedMember(watchData) {
+  try {
+    const db = await openScheduledDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(MEMBER_WATCH_STORE, 'readwrite');
+      const store = tx.objectStore(MEMBER_WATCH_STORE);
+      if (watchData && watchData.memberId) {
+        store.put({ key: 'active', ...watchData });
+      } else {
+        store.delete('active');
+      }
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {
+    // Ignore IDB failures
+  }
+}
+
+async function checkWatchedMemberApproval() {
+  const watched = await readWatchedMember();
+  if (!watched || !watched.memberId || !watched.projectId || !watched.databaseId) return;
+
+  try {
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      watched.projectId
+    )}/databases/${encodeURIComponent(watched.databaseId)}/documents/memberStatus/${encodeURIComponent(
+      watched.memberId
+    )}`;
+    const res = await fetch(endpoint, { cache: 'no-store' });
+    if (!res.ok) return;
+    const json = await res.json();
+    const statusVal = json && json.fields && json.fields.status && json.fields.status.stringValue;
+    if (statusVal === 'Onaylandı' || statusVal === 'Aktif') {
+      await saveWatchedMember(null);
+      await self.registration.showNotification('Üyeliğiniz Onaylandı!', {
+        body: `${
+          watched.memberName ? `${watched.memberName}, ` : ''
+        }Şıhlı Yardımlaşma ve Dayanışma Derneği üyeliğiniz yönetici tarafından onaylandı. Uygulamayı açarak giriş yapabilirsiniz.`,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-badge-96x96.png',
+        tag: `sihli-member-approved-${watched.memberId}`,
+        renotify: true,
+        vibrate: [250, 120, 250],
+        data: { targetTab: 'home', url: '/?tab=home' },
+      });
+    }
+  } catch {
+    // Ignore transient offline errors
+  }
+}
+
 function armWorkerScheduler() {
   if (swScheduleTimer) {
     clearInterval(swScheduleTimer);
   }
   swScheduleTimer = setInterval(() => {
     checkDueScheduledInWorker();
+    checkWatchedMemberApproval();
   }, 15000);
 }
 
@@ -120,7 +191,7 @@ self.addEventListener('activate', (event) => {
       .then(() => self.clients.claim())
       .then(() => {
         armWorkerScheduler();
-        return checkDueScheduledInWorker();
+        return Promise.all([checkDueScheduledInWorker(), checkWatchedMemberApproval()]);
       })
   );
 });
@@ -199,14 +270,17 @@ self.addEventListener('push', (event) => {
 });
 
 self.addEventListener('sync', (event) => {
-  if (event.tag === 'sihli-check-scheduled') {
-    event.waitUntil(checkDueScheduledInWorker());
+  if (event.tag === 'sihli-check-scheduled' || event.tag === 'sihli-check-member-status') {
+    event.waitUntil(Promise.all([checkDueScheduledInWorker(), checkWatchedMemberApproval()]));
   }
 });
 
 self.addEventListener('periodicsync', (event) => {
-  if (event.tag === 'sihli-scheduled-notifications') {
-    event.waitUntil(checkDueScheduledInWorker());
+  if (
+    event.tag === 'sihli-scheduled-notifications' ||
+    event.tag === 'sihli-check-member-status'
+  ) {
+    event.waitUntil(Promise.all([checkDueScheduledInWorker(), checkWatchedMemberApproval()]));
   }
 });
 
@@ -233,6 +307,15 @@ self.addEventListener('message', (event) => {
         return checkDueScheduledInWorker();
       })
     );
+  } else if (data.type === 'WATCH_MEMBER_STATUS') {
+    event.waitUntil(
+      saveWatchedMember(data.payload || null).then(() => {
+        armWorkerScheduler();
+        return checkWatchedMemberApproval();
+      })
+    );
+  } else if (data.type === 'CLEAR_WATCH_MEMBER') {
+    event.waitUntil(saveWatchedMember(null));
   }
 });
 

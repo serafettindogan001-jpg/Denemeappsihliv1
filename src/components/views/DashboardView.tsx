@@ -107,6 +107,7 @@ import {
 } from '../../data/sihliData';
 import { downloadCsvFile, downloadExcelWorkbook, type ExcelSheetData } from '../../utils/excelExport';
 import { resolveYouTubePreview } from '../../utils/youtube';
+import { buildMemberApprovedWhatsAppMessage, buildWhatsAppUrl } from '../../utils/whatsapp';
 import {
   FacebookIcon,
   InstagramIcon,
@@ -114,6 +115,7 @@ import {
   SafeImage,
   SihliCrestLogo,
   TwitterXIcon,
+  WhatsAppIcon,
 } from '../ui/BrandMark';
 
 interface DashboardViewProps {
@@ -423,6 +425,7 @@ export function DashboardView({
   // Social Media Config Draft
   const [socialDraft, setSocialDraft] = useState<SocialMediaConfig>(socialMedia);
   const [socialSavedFlash, setSocialSavedFlash] = useState(false);
+  const [recentlyApprovedMember, setRecentlyApprovedMember] = useState<MemberRecord | null>(null);
 
   // Notification Composer & Scheduler Draft
   const [notifTitle, setNotifTitle] = useState('');
@@ -1846,7 +1849,7 @@ export function DashboardView({
                     Canlı Çoklu Cihaz Veritabanı Doğrulaması Gerekli
                   </p>
                   <p className="text-[#5E5E64] dark:text-[#A1A5B0] leading-relaxed">
-                    Başka cihazlardan açılan yeni üyelik başvurularını, siparişleri ve formları anlık görebilmek için yönetici Google hesabınızla (<span className="font-mono font-semibold">serafettindoantoplanti@gmail.com</span>) doğrulama yapın.
+                    Başka cihazlardan açılan yeni üyelik başvurularını, siparişleri ve formları anlık görebilmek için yönetici Google hesabınızla (<span className="font-mono font-semibold">serafettindogan001@gmail.com</span>) doğrulama yapın.
                   </p>
                 </div>
               </div>
@@ -2867,6 +2870,50 @@ export function DashboardView({
                       <span>Excel&apos;e Aktar</span>
                     </button>
                   </div>
+
+                  {recentlyApprovedMember && (
+                    <div className="rounded-2xl bg-[#128C7E]/10 dark:bg-[#128C7E]/20 border border-[#128C7E]/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 text-xs">
+                        <CheckCircle2 className="w-4 h-4 text-[#128C7E] dark:text-[#4ADE80] shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-bold text-[#202124] dark:text-[#F3F4F6]">
+                            {recentlyApprovedMember.fullName} üyeliği onaylandı!
+                          </p>
+                          <p className="text-[#5E5E64] dark:text-[#A1A5B0] mt-0.5">
+                            Üyenin kayıtlı numarasına ({recentlyApprovedMember.phone}) WhatsApp üzerinden &ldquo;Üyeliğiniz onaylandı&rdquo; mesajı gönderebilirsiniz.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {buildWhatsAppUrl(
+                          recentlyApprovedMember.phone,
+                          buildMemberApprovedWhatsAppMessage(recentlyApprovedMember.fullName)
+                        ) && (
+                          <a
+                            href={buildWhatsAppUrl(
+                              recentlyApprovedMember.phone,
+                              buildMemberApprovedWhatsAppMessage(recentlyApprovedMember.fullName)
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[38px] px-3.5 rounded-xl bg-[#128C7E] hover:bg-[#0E7065] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                          >
+                            <WhatsAppIcon className="w-3.5 h-3.5 shrink-0" />
+                            <span>WhatsApp&apos;tan Mesaj Gönder</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setRecentlyApprovedMember(null)}
+                          aria-label="Kapat"
+                          className="min-h-[38px] px-2.5 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] text-[#5E5E64] dark:text-[#A1A5B0] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <section className="bg-white dark:bg-[#191B20] rounded-2xl border border-[#ECECEF] dark:border-[#2A2D36] overflow-hidden">
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse">
@@ -2880,7 +2927,12 @@ export function DashboardView({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#ECECEF] dark:divide-[#2A2D36] text-sm">
-                          {filteredMembers.map((m) => (
+                          {filteredMembers.map((m) => {
+                            const memberWaUrl = buildWhatsAppUrl(
+                              m.phone,
+                              buildMemberApprovedWhatsAppMessage(m.fullName)
+                            );
+                            return (
                             <tr key={m.id} className="hover:bg-[#F7F7F5]/60 dark:hover:bg-[#23262E]/60">
                               <td className="py-3 px-4 font-semibold text-[#202124] dark:text-[#F3F4F6] whitespace-nowrap">
                                 <div className="flex items-center gap-2.5">
@@ -2925,38 +2977,73 @@ export function DashboardView({
                                   <select
                                     aria-label={`${m.fullName} üyelik durumu`}
                                     value={m.status === 'Onay Bekliyor' ? 'Onay Bekliyor' : 'Onaylandı'}
-                                    onChange={(e) =>
-                                      onUpdateMemberStatus(
-                                        m.id,
-                                        e.target.value as 'Onaylandı' | 'Onay Bekliyor'
-                                      )
-                                    }
+                                    onChange={(e) => {
+                                      const val = e.target.value as 'Onaylandı' | 'Onay Bekliyor';
+                                      onUpdateMemberStatus(m.id, val);
+                                      if (val === 'Onaylandı') setRecentlyApprovedMember(m);
+                                    }}
                                     className="min-h-[36px] px-2.5 rounded-lg border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35] cursor-pointer"
                                   >
                                     <option value="Onay Bekliyor">Onay Bekliyor</option>
                                     <option value="Onaylandı">Onaylandı</option>
                                   </select>
                                   {m.status === 'Onay Bekliyor' ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => onUpdateMemberStatus(m.id, 'Onaylandı')}
-                                      className="min-h-[36px] px-3 rounded-lg bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold cursor-pointer"
-                                    >
-                                      Onayla
-                                    </button>
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onUpdateMemberStatus(m.id, 'Onaylandı');
+                                          setRecentlyApprovedMember(m);
+                                        }}
+                                        className="min-h-[36px] px-3 rounded-lg bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold cursor-pointer"
+                                      >
+                                        Onayla
+                                      </button>
+                                      {memberWaUrl && (
+                                        <a
+                                          href={memberWaUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          onClick={() => {
+                                            onUpdateMemberStatus(m.id, 'Onaylandı');
+                                            setRecentlyApprovedMember(m);
+                                          }}
+                                          title="Üyeliği onayla ve WhatsApp'tan 'Üyeliğiniz onaylandı' mesajı gönder"
+                                          className="min-h-[36px] px-3 rounded-lg bg-[#128C7E] hover:bg-[#0E7065] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                                        >
+                                          <WhatsAppIcon className="w-3.5 h-3.5 shrink-0" />
+                                          <span>Onayla &amp; WhatsApp</span>
+                                        </a>
+                                      )}
+                                    </>
                                   ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => onToggleMemberStatus(m.id)}
-                                      className="min-h-[36px] px-3 rounded-lg border border-[#ECECEF] dark:border-[#2A2D36] text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] hover:bg-[#F7F7F5] dark:hover:bg-[#23262E] cursor-pointer"
-                                    >
-                                      Beklemeye Al
-                                    </button>
+                                    <>
+                                      {memberWaUrl && (
+                                        <a
+                                          href={memberWaUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          title="Üyeye WhatsApp üzerinden 'Üyeliğiniz onaylandı' mesajı gönder"
+                                          className="min-h-[36px] px-3 rounded-lg bg-[#128C7E]/12 hover:bg-[#128C7E] text-[#128C7E] dark:text-[#4ADE80] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                                        >
+                                          <WhatsAppIcon className="w-3.5 h-3.5 shrink-0" />
+                                          <span>WhatsApp</span>
+                                        </a>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => onToggleMemberStatus(m.id)}
+                                        className="min-h-[36px] px-3 rounded-lg border border-[#ECECEF] dark:border-[#2A2D36] text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] hover:bg-[#F7F7F5] dark:hover:bg-[#23262E] cursor-pointer"
+                                      >
+                                        Beklemeye Al
+                                      </button>
+                                    </>
                                   )}
                                 </div>
                               </td>
                             </tr>
-                          ))}
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -6870,6 +6957,7 @@ export function DashboardView({
                     instagramUrl: socialDraft.instagramUrl.trim(),
                     twitterUrl: socialDraft.twitterUrl.trim(),
                     facebookUrl: socialDraft.facebookUrl.trim(),
+                    whatsappPhone: (socialDraft.whatsappPhone || '').trim(),
                   });
                   setSocialSavedFlash(true);
                   window.setTimeout(() => setSocialSavedFlash(false), 2500);
@@ -7008,6 +7096,50 @@ export function DashboardView({
                             setSocialDraft((prev) => ({ ...prev, facebookUrl: '' }))
                           }
                           aria-label="Facebook bağlantısını temizle"
+                          className="min-h-[42px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#C9364B] hover:bg-[#C9364B]/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#F7F7F5] dark:bg-[#111215] border border-[#ECECEF] dark:border-[#2A2D36] p-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-xs font-bold text-[#202124] dark:text-[#F3F4F6]">
+                        <WhatsAppIcon className="w-4 h-4 text-[#128C7E] dark:text-[#4ADE80]" />
+                        <span>Sorunu Bildir · Dernek WhatsApp Numarası</span>
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          (socialDraft.whatsappPhone || '').trim()
+                            ? 'text-[#25865B] dark:text-[#4ADE80]'
+                            : 'text-[#85858B] dark:text-[#A1A5B0]'
+                        }`}
+                      >
+                        {(socialDraft.whatsappPhone || '').trim() ? 'Aktif' : 'Numara Yok'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#85858B] dark:text-[#A1A5B0]">
+                      Üyelerin hem normal uygulama içindeki hem de onay bekleyen ekrandaki &ldquo;Sorunu Bildir&rdquo; butonundan mesaj göndereceği WhatsApp numarası.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="tel"
+                        value={socialDraft.whatsappPhone || ''}
+                        onChange={(e) =>
+                          setSocialDraft((prev) => ({ ...prev, whatsappPhone: e.target.value }))
+                        }
+                        placeholder="0532 555 12 34"
+                        className="flex-1 min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3.5 text-xs sm:text-sm font-mono text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
+                      />
+                      {socialDraft.whatsappPhone && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSocialDraft((prev) => ({ ...prev, whatsappPhone: '' }))
+                          }
+                          aria-label="WhatsApp numarasını temizle"
                           className="min-h-[42px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#C9364B] hover:bg-[#C9364B]/10 cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />

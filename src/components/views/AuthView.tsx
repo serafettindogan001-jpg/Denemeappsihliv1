@@ -847,7 +847,7 @@ export function AuthView({
                 className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#981F35] hover:bg-[#681525] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
               >
                 {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>{isSubmitting ? 'Kayıt Oluşturuluyor...' : 'Üyeliği Tamamla ve Başla'}</span>
+                <span>{isSubmitting ? 'Kayıt Oluşturuluyor...' : 'Üyelik Başvurusu Oluştur'}</span>
                 {!isSubmitting && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>

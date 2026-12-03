@@ -77,6 +77,7 @@ import {
   registerNotificationServiceWorker,
   requestPhoneNotificationPermission,
   syncScheduledNotificationsWithDevice,
+  syncWatchedPendingMemberWithSW,
 } from './utils/phoneNotifications';
 import { AppShell } from './components/layout/AppShell';
 import { AuthView } from './components/views/AuthView';
@@ -95,6 +96,7 @@ import { collection, doc, onSnapshot } from 'firebase/firestore';
 import {
   auth,
   db,
+  FIREBASE_PROJECT_INFO,
   handleFirestoreError,
   OperationType,
   sanitizeFirestoreId,
@@ -102,6 +104,7 @@ import {
 import {
   checkIsFirebaseAdmin,
   deleteCollectionDoc,
+  fetchMemberStatus,
   saveAppSettingDoc,
   saveCollectionDoc,
   saveOrderWithMirror,
@@ -119,6 +122,7 @@ import {
 } from './services/sihliFirestore';
 import { SponsorDetailModal } from './components/modals/SponsorDetailModal';
 import { WelcomeSplashView } from './components/views/WelcomeSplashView';
+import { PendingApprovalView } from './components/views/PendingApprovalView';
 
 export default function App() {
   const [session, setSession] = useState<UserSession | null>(() => {
@@ -595,7 +599,7 @@ export default function App() {
   }, [scheduledNotifications]);
 
   useEffect(() => {
-    if (!session) return;
+    if (!session || (session.role !== 'admin' && session.status === 'Onay Bekliyor')) return;
     const handleShortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -694,7 +698,7 @@ export default function App() {
     (newMember: MemberRecord) => {
       setMembers((prev) => [newMember, ...prev.filter((m) => m.id !== newMember.id)]);
       setReadAnnouncementIds([]);
-      showToast('Üyelik başvurunuz alındı ve veritabanına kaydedildi. Hoşgeldiniz!');
+      showToast('Üyelik kaydınız oluşturuldu. Yönetici tarafından onay bekleniyor.');
     },
     [showToast]
   );
@@ -729,6 +733,115 @@ export default function App() {
     setNotificationsModalOpen(false);
     setSelectedSponsor(null);
   }, []);
+
+  const handleRefreshPendingStatus = useCallback(async () => {
+    if (!session) return null;
+    let nextStatus: 'Aktif' | 'Onaylandı' | 'Onay Bekliyor' | null = null;
+    if (session.memberId) {
+      nextStatus = await fetchMemberStatus(session.memberId);
+    }
+    if (!nextStatus) {
+      const sDigits = session.phone.replace(/\D/g, '');
+      const localMatch = members.find(
+        (m) =>
+          (session.memberId && m.id === session.memberId) ||
+          (sDigits && m.phone.replace(/\D/g, '') === sDigits)
+      );
+      if (localMatch) nextStatus = localMatch.status;
+    }
+
+    if (nextStatus === 'Aktif' || nextStatus === 'Onaylandı') {
+      setSession((prev) => (prev ? { ...prev, status: nextStatus! } : prev));
+      if (session.memberId) {
+        setMembers((prev) =>
+          prev.map((m) => (m.id === session.memberId ? { ...m, status: nextStatus! } : m))
+        );
+      }
+      showToast('Üyeliğiniz yönetici tarafından onaylandı! Şıhlı topluluğuna hoş geldiniz.');
+    } else {
+      showToast('Üyeliğiniz hâlâ yönetici tarafından onay bekliyor.');
+    }
+    return nextStatus;
+  }, [members, session, showToast]);
+
+  const wasPendingApprovalRef = useRef(false);
+  useEffect(() => {
+    const isPending = Boolean(
+      session && session.role !== 'admin' && session.status === 'Onay Bekliyor'
+    );
+
+    if (isPending && session?.memberId) {
+      try {
+        window.localStorage.setItem('sihli-pending-member-id', session.memberId);
+      } catch {
+        // Ignore storage errors
+      }
+      void syncWatchedPendingMemberWithSW({
+        memberId: session.memberId,
+        memberName: session.fullName,
+        projectId: FIREBASE_PROJECT_INFO.projectId,
+        databaseId: FIREBASE_PROJECT_INFO.databaseId,
+      });
+    } else {
+      void syncWatchedPendingMemberWithSW(null);
+    }
+
+    let wasPendingAcrossRestart = false;
+    try {
+      const pendingMemId = window.localStorage.getItem('sihli-pending-member-id');
+      if (pendingMemId && session?.memberId && pendingMemId === session.memberId) {
+        wasPendingAcrossRestart = true;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (
+      (wasPendingApprovalRef.current || wasPendingAcrossRestart) &&
+      session &&
+      session.role !== 'admin' &&
+      (session.status === 'Aktif' || session.status === 'Onaylandı')
+    ) {
+      try {
+        window.localStorage.removeItem('sihli-pending-member-id');
+      } catch {
+        // Ignore storage errors
+      }
+      const approvalNotifId = `member-approved-${session.memberId || Date.now()}`;
+      setNotifications((prev) =>
+        prev.some((n) => n.id === approvalNotifId)
+          ? prev
+          : [
+              {
+                id: approvalNotifId,
+                title: 'Üyeliğiniz Onaylandı!',
+                detail: `${formatPersonName(
+                  session.fullName
+                )}, Şıhlı Yardımlaşma ve Dayanışma Derneği üyeliğiniz yönetici tarafından onaylandı.`,
+                timeLabel: 'Şimdi',
+                read: false,
+                targetTab: 'home',
+                recipientMemberId: session.memberId,
+                recipientPhone: session.phone,
+                isBroadcast: false,
+              },
+              ...prev,
+            ]
+      );
+      if (notificationsEnabled) {
+        void dispatchPhoneNotification({
+          id: approvalNotifId,
+          title: 'Üyeliğiniz Onaylandı!',
+          body: `${formatPersonName(
+            session.fullName
+          )}, Şıhlı Derneği üyeliğiniz yönetici tarafından onaylandı.`,
+          targetTab: 'home',
+        });
+      }
+      showToast('Üyeliğiniz yönetici tarafından onaylandı! Şıhlı topluluğuna hoş geldiniz.');
+    }
+    wasPendingApprovalRef.current = isPending;
+  }, [notificationsEnabled, session, showToast]);
 
   const handleVerifyFirebaseAdmin = useCallback(async () => {
     const res = await signInAdminWithGoogle();
@@ -825,6 +938,13 @@ export default function App() {
             ) {
               setSession((prev) =>
                 prev && prev.status !== nextStatus ? { ...prev, status: nextStatus } : prev
+              );
+              setMembers((prev) =>
+                prev.map((m) =>
+                  m.id === session.memberId && m.status !== nextStatus
+                    ? { ...m, status: nextStatus }
+                    : m
+                )
               );
             }
           },
@@ -3041,7 +3161,7 @@ export default function App() {
       setCreateModalOpen(false);
       setSelectedSponsor(null);
       setSelectedAnnouncement(null);
-      if (!session) {
+      if (!session || (session.role !== 'admin' && session.status === 'Onay Bekliyor')) {
         pendingNotificationTabRef.current = tab;
         return;
       }
@@ -3059,6 +3179,33 @@ export default function App() {
         onLoginSuccess={handleLoginSuccess}
         onRegisterMember={handleRegisterMember}
       />
+    );
+  }
+
+  const supportWhatsappPhone =
+    socialMedia.whatsappPhone?.trim() || aboutConfig.phone || '0532 555 12 34';
+
+  if (session.role !== 'admin' && session.status === 'Onay Bekliyor') {
+    return (
+      <>
+        <PendingApprovalView
+          session={session}
+          supportWhatsappPhone={supportWhatsappPhone}
+          isDark={isDark}
+          onToggleDark={toggleDarkMode}
+          onRefreshStatus={handleRefreshPendingStatus}
+          onLogout={handleLogout}
+        />
+        {toastMessage && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#202124] text-white text-xs font-medium shadow-lg whitespace-nowrap"
+          >
+            {toastMessage}
+          </div>
+        )}
+      </>
     );
   }
 
@@ -3103,7 +3250,9 @@ export default function App() {
         unreadAnnouncements={unreadAnnouncements}
         cartCount={cartCount}
         memberName={session.fullName}
+        memberPhone={session.phone}
         memberAvatar={session.avatar}
+        supportWhatsappPhone={supportWhatsappPhone}
       >
         {activeTab === 'home' && (
           <HomeView
@@ -3218,6 +3367,7 @@ export default function App() {
             memberAdanaAddress={session.adanaAddress}
             memberStatus={session.status}
             memberAvatar={session.avatar}
+            supportWhatsappPhone={supportWhatsappPhone}
             isAdmin={session.role === 'admin'}
             isDark={isDark}
             onToggleDark={toggleDarkMode}

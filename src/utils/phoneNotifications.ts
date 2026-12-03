@@ -302,3 +302,34 @@ export async function cancelNativeScheduledNotification(id: string): Promise<voi
     // Ignore outside native APK
   }
 }
+
+export async function syncWatchedPendingMemberWithSW(
+  payload: {
+    memberId: string;
+    memberName: string;
+    projectId: string;
+    databaseId: string;
+  } | null
+): Promise<void> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return;
+    const worker = reg.active || reg.waiting || reg.installing;
+    if (payload) {
+      worker?.postMessage({ type: 'WATCH_MEMBER_STATUS', payload });
+      const regWithSync = reg as ServiceWorkerRegistration & {
+        sync?: { register?: (tag: string) => Promise<void> };
+        periodicSync?: { register?: (tag: string, opts: { minInterval: number }) => Promise<void> };
+      };
+      regWithSync.sync?.register?.('sihli-check-member-status').catch(() => undefined);
+      regWithSync.periodicSync
+        ?.register?.('sihli-check-member-status', { minInterval: 15 * 60 * 1000 })
+        .catch(() => undefined);
+    } else {
+      worker?.postMessage({ type: 'CLEAR_WATCH_MEMBER' });
+    }
+  } catch {
+    // Ignore SW communication errors
+  }
+}

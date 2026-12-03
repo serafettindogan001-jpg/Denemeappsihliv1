@@ -18,6 +18,7 @@ export interface SocialMediaConfig {
   instagramUrl: string;
   facebookUrl: string;
   twitterUrl: string;
+  whatsappPhone?: string;
 }
 
 export interface FormReplyMessage {

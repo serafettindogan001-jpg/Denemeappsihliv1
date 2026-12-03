@@ -15,7 +15,8 @@ import {
 import type { NavTab } from '../../types/sihli';
 import { MEMBER_AVATAR_IMAGE } from '../../data/sihliData';
 import { formatPersonName } from '../../utils/text';
-import { SafeImage, SihliCrestLogo } from '../ui/BrandMark';
+import { buildSupportReportWhatsAppMessage, buildWhatsAppUrl } from '../../utils/whatsapp';
+import { SafeImage, SihliCrestLogo, WhatsAppIcon } from '../ui/BrandMark';
 
 interface AppShellProps {
   activeTab: NavTab;
@@ -30,7 +31,9 @@ interface AppShellProps {
   unreadAnnouncements: number;
   cartCount: number;
   memberName: string;
+  memberPhone?: string;
   memberAvatar?: string;
+  supportWhatsappPhone?: string;
   isAdmin?: boolean;
   children: ReactNode;
 }
@@ -58,7 +61,9 @@ export function AppShell({
   unreadAnnouncements,
   cartCount,
   memberName,
+  memberPhone,
   memberAvatar,
+  supportWhatsappPhone,
   isAdmin = false,
   children,
 }: AppShellProps) {
@@ -67,6 +72,14 @@ export function AppShell({
   }
 
   const avatarSrc = memberAvatar || MEMBER_AVATAR_IMAGE;
+  const supportWhatsappUrl = buildWhatsAppUrl(
+    supportWhatsappPhone,
+    buildSupportReportWhatsAppMessage({
+      fullName: formatPersonName(memberName),
+      phone: memberPhone,
+      statusLabel: isAdmin ? 'Yönetici' : 'Aktif Üye',
+    })
+  );
 
   return (
     <div className="min-h-screen bg-[#F7F7F5] dark:bg-[#111215] text-[#202124] dark:text-[#F3F4F6] flex flex-col lg:flex-row">
@@ -148,6 +161,18 @@ export function AppShell({
                 <span>{isDark ? 'Aydınlık Mod' : 'Karanlık Mod'}</span>
               </span>
             </button>
+
+            {supportWhatsappUrl && (
+              <a
+                href={supportWhatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[42px] flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-[#128C7E] dark:text-[#4ADE80] hover:bg-[#128C7E]/10 transition-colors"
+              >
+                <WhatsAppIcon className="w-[17px] h-[17px] shrink-0" />
+                <span>Sorunu Bildir (WhatsApp)</span>
+              </a>
+            )}
           </div>
         </div>
 
@@ -240,6 +265,22 @@ export function AppShell({
                   <Moon className="w-[17px] h-[17px] sm:w-[19px] sm:h-[19px]" />
                 )}
               </button>
+
+              {supportWhatsappUrl && (
+                <a
+                  href={supportWhatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="WhatsApp ile Sorunu Bildir"
+                  title="WhatsApp ile Sorunu Bildir"
+                  className="h-9 w-8 sm:min-h-[44px] sm:w-auto sm:px-3 flex items-center justify-center gap-1.5 rounded-xl text-[#128C7E] dark:text-[#4ADE80] hover:bg-[#128C7E]/10 transition-colors shrink-0"
+                >
+                  <WhatsAppIcon className="w-[17px] h-[17px] sm:w-[18px] sm:h-[18px] shrink-0" />
+                  <span className="hidden md:inline text-xs font-semibold whitespace-nowrap">
+                    Sorun Bildir
+                  </span>
+                </a>
+              )}
 
               {cartCount > 0 && (
                 <button

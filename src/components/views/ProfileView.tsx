@@ -35,8 +35,9 @@ import {
   requestPhoneNotificationPermission,
   type PhoneNotificationPermission,
 } from '../../utils/phoneNotifications';
-import { SafeImage } from '../ui/BrandMark';
+import { SafeImage, WhatsAppIcon } from '../ui/BrandMark';
 import { PrivacyKvkkModal } from '../modals/PrivacyKvkkModal';
+import { buildSupportReportWhatsAppMessage, buildWhatsAppUrl } from '../../utils/whatsapp';
 
 interface ProfileViewProps {
   memberName: string;
@@ -46,6 +47,7 @@ interface ProfileViewProps {
   memberAdanaAddress?: string;
   memberStatus: 'Aktif' | 'Onaylandı' | 'Onay Bekliyor';
   memberAvatar?: string;
+  supportWhatsappPhone?: string;
   isAdmin: boolean;
   isDark: boolean;
   onToggleDark: () => void;
@@ -80,6 +82,7 @@ export function ProfileView({
   memberAdanaAddress,
   memberStatus,
   memberAvatar,
+  supportWhatsappPhone,
   isAdmin,
   isDark,
   onToggleDark,
@@ -720,8 +723,34 @@ export function ProfileView({
             </div>
           </div>
 
-          {/* Gizlilik Politikası, KVKK & Hesap Silme (App Store / Google Play Uyumluluğu) */}
+          {/* WhatsApp Sorun Bildir, Gizlilik Politikası, KVKK & Hesap Silme */}
           <div className="pt-3 border-t border-[#ECECEF] dark:border-[#2A2D36] space-y-2.5">
+            {(() => {
+              const supportWaUrl = buildWhatsAppUrl(
+                supportWhatsappPhone,
+                buildSupportReportWhatsAppMessage({
+                  fullName: formatPersonName(memberName),
+                  phone: memberPhone,
+                  statusLabel: memberStatus,
+                })
+              );
+              if (!supportWaUrl) return null;
+              return (
+                <a
+                  href={supportWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[44px] px-3.5 rounded-2xl bg-[#128C7E] hover:bg-[#0E7065] text-white text-xs font-semibold flex items-center justify-between gap-2 transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <WhatsAppIcon className="w-4 h-4 shrink-0" />
+                    <span>WhatsApp ile Sorunu Bildir</span>
+                  </span>
+                  <span className="text-[11px] text-white/90">Mesaj Gönder</span>
+                </a>
+              );
+            })()}
+
             <button
               type="button"
               onClick={() => setKvkkOpen(true)}

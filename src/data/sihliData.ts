@@ -104,6 +104,7 @@ export const DEFAULT_SOCIAL_MEDIA_CONFIG: SocialMediaConfig = {
   instagramUrl: 'https://www.instagram.com/sihlidernegi',
   facebookUrl: 'https://www.facebook.com/sihlidernegi',
   twitterUrl: 'https://x.com/sihlidernegi',
+  whatsappPhone: '0532 555 12 34',
 };
 
 export const ABB_405_OFFICIAL_URL = 'https://www.adana.bel.tr/tr/ulasim/otobus-saatleri';

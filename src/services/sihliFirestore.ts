@@ -77,18 +77,23 @@ import type {
   YouTubeConfig,
 } from '../types/sihli';
 
-export const ADMIN_BOOTSTRAP_EMAIL = 'serafettindoantoplanti@gmail.com';
+export const ADMIN_BOOTSTRAP_EMAIL = 'serafettindogan001@gmail.com';
+export const ADMIN_BOOTSTRAP_EMAILS = [
+  'serafettindogan001@gmail.com',
+  'serafettindoantoplanti@gmail.com',
+];
 export const LEGACY_ADMIN_EMAIL = 'yonetici@sihli.org';
 
 export function isBootstrapAdminEmail(email?: string | null): boolean {
   if (!email) return false;
   const lower = email.trim().toLowerCase();
-  return lower === ADMIN_BOOTSTRAP_EMAIL || lower === LEGACY_ADMIN_EMAIL;
+  return ADMIN_BOOTSTRAP_EMAILS.includes(lower) || lower === LEGACY_ADMIN_EMAIL;
 }
 
 export async function checkIsFirebaseAdmin(user: User | null): Promise<boolean> {
   if (!user) return false;
-  if (user.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL && user.emailVerified) {
+  const lowerEmail = user.email?.trim().toLowerCase() || '';
+  if (ADMIN_BOOTSTRAP_EMAILS.includes(lowerEmail) && user.emailVerified) {
     return true;
   }
   try {
@@ -395,6 +400,29 @@ export async function syncMemberReadAnnouncements(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `memberAuth/${authKey}`, { rethrow: false });
+  }
+}
+
+export async function fetchMemberStatus(
+  memberId: string
+): Promise<'Aktif' | 'Onaylandı' | 'Onay Bekliyor' | null> {
+  if (!memberId) return null;
+  const safeId = sanitizeFirestoreId(memberId);
+  try {
+    const snap = await getDoc(doc(db, 'memberStatus', safeId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    if (
+      data.status === 'Aktif' ||
+      data.status === 'Onaylandı' ||
+      data.status === 'Onay Bekliyor'
+    ) {
+      return data.status;
+    }
+    return null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `memberStatus/${safeId}`, { rethrow: false });
+    return null;
   }
 }
 
