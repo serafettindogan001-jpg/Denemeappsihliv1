@@ -76,6 +76,8 @@ interface HomeViewProps {
   slides: PromoSlide[];
   adBanners: AdBannerItem[];
   announcements: AnnouncementItem[];
+  unreadAnnouncements?: number;
+  readAnnouncementIds?: string[];
   eventApplications: EventApplication[];
   posts: CommunityPost[];
   blockedUsers?: string[];
@@ -96,6 +98,8 @@ export function HomeView({
   slides,
   adBanners,
   announcements,
+  unreadAnnouncements,
+  readAnnouncementIds = [],
   eventApplications,
   posts,
   blockedUsers = [],
@@ -132,6 +136,10 @@ export function HomeView({
   const publishedAnnouncements = sortAnnouncementsNewestFirst(
     announcements.filter((a) => a.published && a.approvalStatus === 'approved')
   );
+  const unreadCount =
+    typeof unreadAnnouncements === 'number'
+      ? unreadAnnouncements
+      : publishedAnnouncements.filter((a) => !readAnnouncementIds.includes(a.id)).length;
   const livePrayerRows = getPrayerTimesForLocation(
     prayerLocation.province,
     prayerLocation.district,
@@ -177,14 +185,16 @@ export function HomeView({
             <button
               type="button"
               onClick={() => onNavigate('announcements')}
-              aria-label={`Duyurular (${publishedAnnouncements.length})`}
+              aria-label={
+                unreadCount > 0 ? `Okunmamış Duyurular (${unreadCount})` : 'Duyurular'
+              }
               title="Duyurular"
               className="relative h-8 w-8 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white inline-flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer shrink-0"
             >
               <Megaphone className="w-4 h-4 text-[#E8CF9D]" />
-              {publishedAnnouncements.length > 0 && (
+              {unreadCount > 0 && (
                 <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-white text-[#981F35] font-mono text-[9px] font-bold tabular-nums flex items-center justify-center shadow-xs">
-                  {publishedAnnouncements.length}
+                  {unreadCount}
                 </span>
               )}
             </button>
@@ -516,7 +526,11 @@ export function HomeView({
           <ServiceShortcutCard
             icon={<Megaphone className="w-4 h-4 text-[#981F35] dark:text-[#E56B7F]" />}
             title="Duyurular"
-            subtitle={`${publishedAnnouncements.length} güncel duyuru & ilan`}
+            subtitle={
+              unreadCount > 0
+                ? `${unreadCount} okunmamış · ${publishedAnnouncements.length} duyuru`
+                : `${publishedAnnouncements.length} duyuru · Tümü okundu`
+            }
             onClick={() => onNavigate('announcements')}
           />
           <ServiceShortcutCard
@@ -811,6 +825,7 @@ export function HomeView({
                   item={item}
                   approvedCount={approvedCount}
                   myApplication={myApp}
+                  isRead={readAnnouncementIds.includes(item.id)}
                   onSelect={onSelectAnnouncement}
                 />
               );

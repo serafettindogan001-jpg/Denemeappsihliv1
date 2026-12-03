@@ -1,0 +1,616 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHexKey(key) {
+      return key is string && key.size() == 64 && key.matches('^[a-f0-9]{64}$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          request.auth.token.email == 'serafettindoantoplanti@gmail.com' &&
+          request.auth.token.email_verified == true
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isBoundedStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isBoundedList(listVal, maxLen) {
+      return listVal is list && listVal.size() <= maxLen;
+    }
+
+    // Entity Validators
+    function isValidAdminUser(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'fullName', 'createdAt']) &&
+        data.uid == uid &&
+        isBoundedStr(data.email, 3, 200) &&
+        isBoundedStr(data.fullName, 1, 120) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMemberBase(data) {
+      return data.keys().hasAll([
+          'id', 'fullName', 'phone', 'passwordHash', 'authKey', 'phoneKey',
+          'neighborhood', 'role', 'status', 'joinedDate', 'serverCreatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'fullName', 'firstName', 'lastName', 'phone', 'passwordHash',
+          'authKey', 'phoneKey', 'neighborhood', 'villageAddress', 'adanaAddress',
+          'role', 'status', 'joinedDate', 'avatar', 'readAnnouncementIds',
+          'serverCreatedAt', 'serverUpdatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isBoundedStr(data.fullName, 2, 120) &&
+        isOptionalStr(data, 'firstName', 60) &&
+        isOptionalStr(data, 'lastName', 60) &&
+        isBoundedStr(data.phone, 7, 32) &&
+        isValidHexKey(data.passwordHash) &&
+        isValidHexKey(data.authKey) &&
+        isValidHexKey(data.phoneKey) &&
+        isBoundedStr(data.neighborhood, 1, 240) &&
+        isOptionalStr(data, 'villageAddress', 240) &&
+        isOptionalStr(data, 'adanaAddress', 240) &&
+        data.role in ['Üye', 'Yönetici'] &&
+        data.status in ['Aktif', 'Onaylandı', 'Onay Bekliyor'] &&
+        isBoundedStr(data.joinedDate, 1, 60) &&
+        isOptionalStr(data, 'avatar', 250000) &&
+        (!('readAnnouncementIds' in data) || isBoundedList(data.readAnnouncementIds, 500));
+    }
+
+    function isValidMemberCreate(data) {
+      return isValidMemberBase(data) &&
+        data.serverCreatedAt == request.time &&
+        (isAdmin() || (data.role == 'Üye' && data.status == 'Onay Bekliyor'));
+    }
+
+    function isValidMemberUpdate(data) {
+      return isValidMemberBase(data) &&
+        data.serverCreatedAt == existing().serverCreatedAt &&
+        data.id == existing().id;
+    }
+
+    function isValidMemberAuthBase(data, authKey) {
+      return data.keys().hasAll([
+          'memberId', 'authKey', 'phoneKey', 'fullName', 'phone',
+          'neighborhood', 'role', 'status', 'joinedDate', 'serverCreatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberId', 'authKey', 'phoneKey', 'fullName', 'firstName', 'lastName',
+          'phone', 'neighborhood', 'villageAddress', 'adanaAddress', 'role',
+          'status', 'joinedDate', 'avatar', 'readAnnouncementIds',
+          'serverCreatedAt', 'serverUpdatedAt'
+        ]) &&
+        isValidId(data.memberId) &&
+        data.authKey == authKey &&
+        isValidHexKey(data.phoneKey) &&
+        isBoundedStr(data.fullName, 2, 120) &&
+        isOptionalStr(data, 'firstName', 60) &&
+        isOptionalStr(data, 'lastName', 60) &&
+        isBoundedStr(data.phone, 7, 32) &&
+        isBoundedStr(data.neighborhood, 1, 240) &&
+        isOptionalStr(data, 'villageAddress', 240) &&
+        isOptionalStr(data, 'adanaAddress', 240) &&
+        data.role in ['Üye', 'Yönetici'] &&
+        data.status in ['Aktif', 'Onaylandı', 'Onay Bekliyor'] &&
+        isBoundedStr(data.joinedDate, 1, 60) &&
+        isOptionalStr(data, 'avatar', 250000) &&
+        (!('readAnnouncementIds' in data) || isBoundedList(data.readAnnouncementIds, 500));
+    }
+
+    function isValidMemberAuthCreate(data, authKey) {
+      return isValidMemberAuthBase(data, authKey) &&
+        data.serverCreatedAt == request.time &&
+        (isAdmin() || (data.role == 'Üye' && data.status == 'Onay Bekliyor'));
+    }
+
+    function isValidMemberStatus(data, memberId) {
+      return data.keys().hasAll(['memberId', 'role', 'status']) &&
+        data.keys().hasOnly(['memberId', 'role', 'status']) &&
+        data.memberId == memberId &&
+        data.role in ['Üye', 'Yönetici'] &&
+        data.status in ['Aktif', 'Onaylandı', 'Onay Bekliyor'];
+    }
+
+    function isValidPhoneIndex(data) {
+      return data.keys().hasAll(['memberId', 'serverCreatedAt']) &&
+        data.keys().hasOnly(['memberId', 'serverCreatedAt']) &&
+        isValidId(data.memberId) &&
+        data.serverCreatedAt == request.time;
+    }
+
+    function isValidAnnouncement(data, announcementId) {
+      return data.keys().hasAll([
+          'id', 'category', 'title', 'summary', 'description', 'dateLabel',
+          'location', 'approvalStatus', 'published', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'category', 'title', 'summary', 'description', 'dateLabel',
+          'timeLabel', 'location', 'mapQuery', 'contactName', 'contactPhone',
+          'companyName', 'employmentType', 'salaryRange', 'requirements',
+          'burialDate', 'burialTime', 'burialPlace', 'condolenceHouse',
+          'condolenceLocation', 'condolenceMapQuery', 'capacityType',
+          'capacityLimit', 'eventQuestions', 'approvalStatus', 'submittedBy',
+          'image', 'published', 'createdAt', 'createdTimestamp', 'replies'
+        ]) &&
+        data.id == announcementId &&
+        data.category in ['cenaze', 'dugun', 'etkinlik', 'is'] &&
+        isBoundedStr(data.title, 1, 200) &&
+        isBoundedStr(data.summary, 0, 500) &&
+        isBoundedStr(data.description, 0, 4000) &&
+        isBoundedStr(data.dateLabel, 1, 80) &&
+        isBoundedStr(data.location, 0, 240) &&
+        data.approvalStatus in ['approved', 'pending', 'rejected'] &&
+        data.published is bool &&
+        isBoundedStr(data.createdAt, 1, 80) &&
+        isOptionalStr(data, 'timeLabel', 40) &&
+        isOptionalStr(data, 'mapQuery', 300) &&
+        isOptionalStr(data, 'contactName', 120) &&
+        isOptionalStr(data, 'contactPhone', 40) &&
+        isOptionalStr(data, 'companyName', 160) &&
+        isOptionalStr(data, 'employmentType', 80) &&
+        isOptionalStr(data, 'salaryRange', 80) &&
+        isOptionalStr(data, 'burialDate', 80) &&
+        isOptionalStr(data, 'burialTime', 40) &&
+        isOptionalStr(data, 'burialPlace', 200) &&
+        isOptionalStr(data, 'condolenceHouse', 200) &&
+        isOptionalStr(data, 'condolenceLocation', 240) &&
+        isOptionalStr(data, 'condolenceMapQuery', 300) &&
+        isOptionalStr(data, 'submittedBy', 120) &&
+        isOptionalStr(data, 'image', 350000) &&
+        (!('requirements' in data) || isBoundedList(data.requirements, 30)) &&
+        (!('eventQuestions' in data) || isBoundedList(data.eventQuestions, 20)) &&
+        (!('replies' in data) || isBoundedList(data.replies, 200));
+    }
+
+    function isValidPost(data, postId) {
+      return data.keys().hasAll([
+          'id', 'authorName', 'authorLocation', 'content', 'createdAt',
+          'likes', 'comments', 'approvalStatus'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'authorName', 'authorLocation', 'authorAvatar', 'isOwn',
+          'content', 'image', 'createdAt', 'likes', 'likedByMe', 'comments',
+          'approvalStatus'
+        ]) &&
+        data.id == postId &&
+        isBoundedStr(data.authorName, 1, 120) &&
+        isBoundedStr(data.authorLocation, 0, 160) &&
+        isOptionalStr(data, 'authorAvatar', 250000) &&
+        isBoundedStr(data.content, 0, 2500) &&
+        isOptionalStr(data, 'image', 350000) &&
+        isBoundedStr(data.createdAt, 1, 80) &&
+        data.likes is number && data.likes >= 0 && data.likes <= 1000000 &&
+        isBoundedList(data.comments, 500) &&
+        data.approvalStatus in ['approved', 'pending', 'rejected'];
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll([
+          'id', 'name', 'category', 'price', 'description', 'accentTone', 'inStock', 'isPublic'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'category', 'price', 'description', 'image',
+          'accentTone', 'inStock', 'sizes', 'isPublic'
+        ]) &&
+        data.id == productId &&
+        isBoundedStr(data.name, 1, 160) &&
+        isBoundedStr(data.category, 1, 80) &&
+        data.price is number && data.price >= 0 && data.price <= 1000000 &&
+        isBoundedStr(data.description, 0, 1500) &&
+        isOptionalStr(data, 'image', 350000) &&
+        isBoundedStr(data.accentTone, 1, 40) &&
+        data.inStock is bool &&
+        data.isPublic == true &&
+        (!('sizes' in data) || isBoundedList(data.sizes, 20));
+    }
+
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll([
+          'id', 'customerName', 'itemsSummary', 'totalAmount', 'paymentMethod',
+          'paymentVerified', 'deliveryLocation', 'status', 'date'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'customerName', 'customerPhone', 'ownerAuthKey', 'itemsSummary',
+          'totalAmount', 'paymentMethod', 'paymentVerified', 'transferReference',
+          'deliveryLocation', 'status', 'date'
+        ]) &&
+        data.id == orderId &&
+        isBoundedStr(data.customerName, 1, 120) &&
+        isOptionalStr(data, 'customerPhone', 40) &&
+        (!('ownerAuthKey' in data) || isValidHexKey(data.ownerAuthKey)) &&
+        isBoundedStr(data.itemsSummary, 1, 1000) &&
+        data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 10000000 &&
+        data.paymentMethod in ['Havale / EFT', 'Elden Nakit Ödeme'] &&
+        data.paymentVerified is bool &&
+        isOptionalStr(data, 'transferReference', 120) &&
+        isBoundedStr(data.deliveryLocation, 1, 300) &&
+        isBoundedStr(data.status, 1, 80) &&
+        isBoundedStr(data.date, 1, 60);
+    }
+
+    function isValidEventApp(data, docId) {
+      return data.keys().hasAll(['id', 'eventId', 'eventTitle', 'applicantName', 'applicantPhone', 'answers', 'status', 'submittedAt']) &&
+        data.keys().hasOnly(['id', 'eventId', 'eventTitle', 'applicantName', 'applicantPhone', 'answers', 'status', 'submittedAt', 'ownerAuthKey']) &&
+        data.id == docId &&
+        isBoundedStr(data.eventId, 1, 128) &&
+        isBoundedStr(data.eventTitle, 1, 200) &&
+        isBoundedStr(data.applicantName, 1, 120) &&
+        isBoundedStr(data.applicantPhone, 5, 40) &&
+        isBoundedList(data.answers, 20) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        isBoundedStr(data.submittedAt, 1, 80) &&
+        (!('ownerAuthKey' in data) || isValidHexKey(data.ownerAuthKey));
+    }
+
+    function isValidJobApp(data, docId) {
+      return data.keys().hasAll(['id', 'jobId', 'jobTitle', 'companyName', 'applicantName', 'applicantPhone', 'note', 'status', 'dateLabel']) &&
+        data.keys().hasOnly(['id', 'jobId', 'jobTitle', 'companyName', 'applicantName', 'applicantPhone', 'note', 'status', 'dateLabel', 'replies', 'ownerAuthKey']) &&
+        data.id == docId &&
+        isBoundedStr(data.jobId, 1, 128) &&
+        isBoundedStr(data.jobTitle, 1, 200) &&
+        isBoundedStr(data.companyName, 1, 160) &&
+        isBoundedStr(data.applicantName, 1, 120) &&
+        isBoundedStr(data.applicantPhone, 5, 40) &&
+        isBoundedStr(data.note, 0, 2000) &&
+        data.status in ['Değerlendiriliyor', 'Onaylandı', 'Reddedildi'] &&
+        isBoundedStr(data.dateLabel, 1, 80) &&
+        (!('replies' in data) || isBoundedList(data.replies, 100)) &&
+        (!('ownerAuthKey' in data) || isValidHexKey(data.ownerAuthKey));
+    }
+
+    function isValidContactMsg(data, docId) {
+      return data.keys().hasAll(['id', 'senderName', 'senderPhone', 'subject', 'message', 'status', 'dateLabel']) &&
+        data.keys().hasOnly(['id', 'senderName', 'senderPhone', 'subject', 'message', 'status', 'dateLabel', 'replies', 'ownerAuthKey']) &&
+        data.id == docId &&
+        isBoundedStr(data.senderName, 1, 120) &&
+        isBoundedStr(data.senderPhone, 5, 40) &&
+        isBoundedStr(data.subject, 1, 200) &&
+        isBoundedStr(data.message, 1, 3000) &&
+        data.status in ['Yeni', 'Yanıtlandı'] &&
+        isBoundedStr(data.dateLabel, 1, 80) &&
+        (!('replies' in data) || isBoundedList(data.replies, 100)) &&
+        (!('ownerAuthKey' in data) || isValidHexKey(data.ownerAuthKey));
+    }
+
+    function isValidAidReq(data, docId) {
+      return data.keys().hasAll(['id', 'applicantName', 'applicantPhone', 'category', 'title', 'detail', 'status', 'dateLabel']) &&
+        data.keys().hasOnly(['id', 'applicantName', 'applicantPhone', 'category', 'title', 'detail', 'status', 'dateLabel', 'replies', 'ownerAuthKey']) &&
+        data.id == docId &&
+        isBoundedStr(data.applicantName, 1, 120) &&
+        isBoundedStr(data.applicantPhone, 5, 40) &&
+        isBoundedStr(data.category, 1, 100) &&
+        isBoundedStr(data.title, 1, 200) &&
+        isBoundedStr(data.detail, 1, 3000) &&
+        data.status in ['İnceleniyor', 'Onaylandı', 'Tamamlandı', 'Reddedildi'] &&
+        isBoundedStr(data.dateLabel, 1, 80) &&
+        (!('replies' in data) || isBoundedList(data.replies, 100)) &&
+        (!('ownerAuthKey' in data) || isValidHexKey(data.ownerAuthKey));
+    }
+
+    function isValidVolunteer(data, docId) {
+      return data.keys().hasAll(['id', 'fullName', 'phone', 'neighborhood', 'skillArea', 'note', 'status', 'dateLabel']) &&
+        data.keys().hasOnly(['id', 'fullName', 'phone', 'neighborhood', 'skillArea', 'note', 'status', 'dateLabel', 'replies', 'ownerAuthKey']) &&
+        data.id == docId &&
+        isBoundedStr(data.fullName, 1, 120) &&
+        isBoundedStr(data.phone, 5, 40) &&
+        isBoundedStr(data.neighborhood, 1, 200) &&
+        isBoundedStr(data.skillArea, 1, 120) &&
+        isBoundedStr(data.note, 0, 2000) &&
+        data.status in ['Bekliyor', 'Onaylandı', 'Reddedildi'] &&
+        isBoundedStr(data.dateLabel, 1, 80) &&
+        (!('replies' in data) || isBoundedList(data.replies, 100)) &&
+        (!('ownerAuthKey' in data) || isValidHexKey(data.ownerAuthKey));
+    }
+
+    function isValidReport(data, docId) {
+      return data.keys().hasAll(['id', 'targetType', 'targetId', 'targetAuthor', 'targetContent', 'reason', 'reportedBy', 'createdAt', 'status']) &&
+        data.keys().hasOnly(['id', 'targetType', 'targetId', 'postId', 'targetAuthor', 'targetContent', 'reason', 'reportedBy', 'createdAt', 'status']) &&
+        data.id == docId &&
+        data.targetType in ['post', 'comment'] &&
+        isBoundedStr(data.targetId, 1, 128) &&
+        isOptionalStr(data, 'postId', 128) &&
+        isBoundedStr(data.targetAuthor, 1, 120) &&
+        isBoundedStr(data.targetContent, 0, 2000) &&
+        isBoundedStr(data.reason, 1, 500) &&
+        isBoundedStr(data.reportedBy, 1, 120) &&
+        isBoundedStr(data.createdAt, 1, 80) &&
+        data.status in ['İnceleniyor', 'Çözüldü'];
+    }
+
+    function isValidGalleryPhoto(data, docId) {
+      return data.keys().hasAll(['id', 'title', 'album', 'photographer', 'dateLabel', 'image', 'caption', 'approvalStatus']) &&
+        data.keys().hasOnly(['id', 'title', 'album', 'photographer', 'dateLabel', 'image', 'caption', 'approvalStatus']) &&
+        data.id == docId &&
+        isBoundedStr(data.title, 1, 160) &&
+        data.album in ['Yayla & Doğa', 'Köy Meydanı', 'Etkinlikler'] &&
+        isBoundedStr(data.photographer, 1, 120) &&
+        isBoundedStr(data.dateLabel, 1, 80) &&
+        isBoundedStr(data.image, 1, 350000) &&
+        isBoundedStr(data.caption, 0, 1000) &&
+        data.approvalStatus in ['approved', 'pending', 'rejected'];
+    }
+
+    function isValidLugatEntry(data, docId) {
+      return data.keys().hasAll(['id', 'word', 'meaning', 'example', 'approvalStatus']) &&
+        data.keys().hasOnly(['id', 'word', 'meaning', 'example', 'contributor', 'approvalStatus']) &&
+        data.id == docId &&
+        isBoundedStr(data.word, 1, 120) &&
+        isBoundedStr(data.meaning, 1, 500) &&
+        isBoundedStr(data.example, 0, 500) &&
+        isOptionalStr(data, 'contributor', 120) &&
+        data.approvalStatus in ['approved', 'pending', 'rejected'];
+    }
+
+    // 1. Admin Grants
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming(), uid);
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 2. Members (PII isolated to Admin read; public registration limited to pending Member create)
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(memberId) && isValidMemberCreate(incoming());
+      allow update: if isValidId(memberId) && isAdmin() && isValidMemberUpdate(incoming());
+      allow delete: if isValidId(memberId) && isAdmin();
+    }
+
+    // 3. Credential-Keyed MemberAuth Vault (get requires exact 64-char SHA-256 authKey; list is Admin only)
+    match /memberAuth/{authKey} {
+      allow get: if isValidHexKey(authKey);
+      allow list: if isAdmin();
+      allow create: if isValidHexKey(authKey) && isValidMemberAuthCreate(incoming(), authKey);
+      allow update: if isValidHexKey(authKey) && isValidMemberAuthBase(incoming(), authKey) && (
+        isAdmin() || (
+          incoming().memberId == existing().memberId &&
+          incoming().authKey == existing().authKey &&
+          incoming().phoneKey == existing().phoneKey &&
+          incoming().role == existing().role &&
+          incoming().status == existing().status &&
+          incoming().serverCreatedAt == existing().serverCreatedAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'readAnnouncementIds', 'avatar', 'fullName', 'firstName', 'lastName',
+            'phone', 'neighborhood', 'villageAddress', 'adanaAddress', 'serverUpdatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidHexKey(authKey) && isAdmin();
+
+      match /orders/{orderId} {
+        allow get, list: if isValidHexKey(authKey) && (isAdmin() || isValidId(orderId));
+        allow create: if isValidHexKey(authKey) && isValidId(orderId) && isValidOrder(incoming(), orderId);
+        allow update, delete: if isValidHexKey(authKey) && isValidId(orderId) && isAdmin();
+      }
+    }
+
+    // 4. Non-PII Live Member Status Sync
+    match /memberStatus/{memberId} {
+      allow get: if isValidId(memberId);
+      allow list: if isAdmin();
+      allow create: if isValidId(memberId) && isValidMemberStatus(incoming(), memberId) && (
+        isAdmin() || (incoming().role == 'Üye' && incoming().status == 'Onay Bekliyor')
+      );
+      allow update: if isValidId(memberId) && isAdmin() && isValidMemberStatus(incoming(), memberId);
+      allow delete: if isValidId(memberId) && isAdmin();
+    }
+
+    // 5. Opaque Phone Uniqueness Index
+    match /memberPhones/{phoneKey} {
+      allow get: if isValidHexKey(phoneKey);
+      allow list: if false;
+      allow create: if isValidHexKey(phoneKey) && isValidPhoneIndex(incoming());
+      allow update, delete: if isValidHexKey(phoneKey) && isAdmin();
+    }
+
+    // 6. Announcements
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && (isAdmin() || (existing().published == true && existing().approvalStatus == 'approved'));
+      allow list: if isAdmin() || (existing().published == true && existing().approvalStatus == 'approved');
+      allow create: if isValidId(announcementId) && isValidAnnouncement(incoming(), announcementId) && (
+        isAdmin() || (incoming().approvalStatus == 'pending' && incoming().published == false)
+      );
+      allow update: if isValidId(announcementId) && isValidAnnouncement(incoming(), announcementId) && (
+        isAdmin() || (
+          existing().published == true &&
+          existing().approvalStatus == 'approved' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['replies'])
+        )
+      );
+      allow delete: if isValidId(announcementId) && isAdmin();
+    }
+
+    // 7. Community Posts
+    match /posts/{postId} {
+      allow get: if isValidId(postId) && (isAdmin() || existing().approvalStatus == 'approved');
+      allow list: if isAdmin() || existing().approvalStatus == 'approved';
+      allow create: if isValidId(postId) && isValidPost(incoming(), postId) && (
+        isAdmin() || incoming().approvalStatus == 'pending'
+      );
+      allow update: if isValidId(postId) && isValidPost(incoming(), postId) && (
+        isAdmin() || (
+          existing().approvalStatus == 'approved' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'comments'])
+        )
+      );
+      allow delete: if isValidId(postId) && isAdmin();
+    }
+
+    // 8. Store Products
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (isAdmin() || existing().isPublic == true);
+      allow list: if isAdmin() || existing().isPublic == true;
+      allow create, update: if isValidId(productId) && isAdmin() && isValidProduct(incoming(), productId);
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    // 9. Orders (PII restricted to Admin read)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId) && isValidOrder(incoming(), orderId) && (
+        isAdmin() || (incoming().paymentVerified == false || incoming().paymentMethod == 'Elden Nakit Ödeme')
+      );
+      allow update: if isValidId(orderId) && isAdmin() && isValidOrder(incoming(), orderId);
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // 10. PII Submissions & Moderation Reports (Admin Read, Schema-Validated Create)
+    match /eventApplications/{appId} {
+      allow get: if isValidId(appId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(appId) && isValidEventApp(incoming(), appId) && (isAdmin() || incoming().status == 'pending');
+      allow update, delete: if isValidId(appId) && isAdmin();
+    }
+
+    match /jobApplications/{appId} {
+      allow get: if isValidId(appId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(appId) && isValidJobApp(incoming(), appId) && (isAdmin() || incoming().status == 'Değerlendiriliyor');
+      allow update, delete: if isValidId(appId) && isAdmin();
+    }
+
+    match /contactMessages/{msgId} {
+      allow get: if isValidId(msgId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(msgId) && isValidContactMsg(incoming(), msgId) && (isAdmin() || incoming().status == 'Yeni');
+      allow update, delete: if isValidId(msgId) && isAdmin();
+    }
+
+    match /aidRequests/{reqId} {
+      allow get: if isValidId(reqId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(reqId) && isValidAidReq(incoming(), reqId) && (isAdmin() || incoming().status == 'İnceleniyor');
+      allow update, delete: if isValidId(reqId) && isAdmin();
+    }
+
+    match /volunteers/{volId} {
+      allow get: if isValidId(volId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(volId) && isValidVolunteer(incoming(), volId) && (isAdmin() || incoming().status == 'Bekliyor');
+      allow update, delete: if isValidId(volId) && isAdmin();
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(reportId) && isValidReport(incoming(), reportId) && (isAdmin() || incoming().status == 'İnceleniyor');
+      allow update, delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // 11. Public Directory, Schedules, Content & Gallery
+    match /promoSlides/{slideId} {
+      allow get: if isValidId(slideId) && (isAdmin() || existing().published == true);
+      allow list: if isAdmin() || existing().published == true;
+      allow create, update, delete: if isValidId(slideId) && isAdmin();
+    }
+
+    match /adBanners/{bannerId} {
+      allow get: if isValidId(bannerId) && (isAdmin() || existing().isPublic == true);
+      allow list: if isAdmin() || existing().isPublic == true;
+      allow create, update, delete: if isValidId(bannerId) && isAdmin();
+    }
+
+    match /busSchedules/{rowId} {
+      allow get: if isValidId(rowId) && (isAdmin() || existing().isPublic == true);
+      allow list: if isAdmin() || existing().isPublic == true;
+      allow create, update, delete: if isValidId(rowId) && isAdmin();
+    }
+
+    match /dolmusStops/{stopId} {
+      allow get: if isValidId(stopId) && (isAdmin() || existing().isPublic == true);
+      allow list: if isAdmin() || existing().isPublic == true;
+      allow create, update, delete: if isValidId(stopId) && isAdmin();
+    }
+
+    match /boardMembers/{boardId} {
+      allow get: if isValidId(boardId) && (isAdmin() || existing().isPublic == true);
+      allow list: if isAdmin() || existing().isPublic == true;
+      allow create, update, delete: if isValidId(boardId) && isAdmin();
+    }
+
+    match /importantPhones/{phoneId} {
+      allow get: if isValidId(phoneId) && (isAdmin() || existing().isPublic == true);
+      allow list: if isAdmin() || existing().isPublic == true;
+      allow create, update, delete: if isValidId(phoneId) && isAdmin();
+    }
+
+    match /cultureStories/{storyId} {
+      allow get: if isValidId(storyId) && (isAdmin() || existing().isPublic == true);
+      allow list: if isAdmin() || existing().isPublic == true;
+      allow create, update, delete: if isValidId(storyId) && isAdmin();
+    }
+
+    match /galleryPhotos/{photoId} {
+      allow get: if isValidId(photoId) && (isAdmin() || existing().approvalStatus == 'approved');
+      allow list: if isAdmin() || existing().approvalStatus == 'approved';
+      allow create: if isValidId(photoId) && isValidGalleryPhoto(incoming(), photoId) && (isAdmin() || incoming().approvalStatus == 'pending');
+      allow update, delete: if isValidId(photoId) && isAdmin();
+    }
+
+    match /lugatEntries/{entryId} {
+      allow get: if isValidId(entryId) && (isAdmin() || existing().approvalStatus == 'approved');
+      allow list: if isAdmin() || existing().approvalStatus == 'approved';
+      allow create: if isValidId(entryId) && isValidLugatEntry(incoming(), entryId) && (isAdmin() || incoming().approvalStatus == 'pending');
+      allow update, delete: if isValidId(entryId) && isAdmin();
+    }
+
+    // 12. Notifications & App Settings
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (isAdmin() || existing().isBroadcast == true);
+      allow list: if isAdmin() || existing().isBroadcast == true;
+      allow create, update, delete: if isValidId(notifId) && isAdmin();
+    }
+
+    match /scheduledNotifications/{schedId} {
+      allow get: if isValidId(schedId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(schedId) && isAdmin();
+    }
+
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId) && (isAdmin() || existing().isPublic == true);
+      allow list: if isAdmin() || existing().isPublic == true;
+      allow create, update, delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // 13. Boot Connection Check
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

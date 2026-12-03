@@ -66,6 +66,10 @@ export interface UserSession {
   adanaAddress?: string;
   status: 'Aktif' | 'Onaylandı' | 'Onay Bekliyor';
   avatar?: string;
+  memberId?: string;
+  authKey?: string;
+  phoneKey?: string;
+  firebaseUid?: string;
 }
 
 export interface AnnouncementItem {
@@ -244,6 +248,10 @@ export interface MemberRecord {
   lastName?: string;
   phone: string;
   password?: string;
+  passwordHash?: string;
+  authKey?: string;
+  phoneKey?: string;
+  readAnnouncementIds?: string[];
   neighborhood: string;
   villageAddress?: string;
   adanaAddress?: string;
@@ -262,6 +270,7 @@ export interface AppNotification {
   targetTab: NavTab;
   recipientMemberId?: string;
   recipientPhone?: string;
+  isBroadcast?: boolean;
 }
 
 export interface ScheduledNotificationRecord {

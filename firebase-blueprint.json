@@ -1,0 +1,331 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted administrator grant document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "fullName", "createdAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Association member record managed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "firstName": { "type": "string", "maxLength": 60 },
+        "lastName": { "type": "string", "maxLength": 60 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "passwordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "authKey": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "phoneKey": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "neighborhood": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "villageAddress": { "type": "string", "maxLength": 240 },
+        "adanaAddress": { "type": "string", "maxLength": 240 },
+        "role": { "type": "string", "enum": ["Üye", "Yönetici"] },
+        "status": { "type": "string", "enum": ["Aktif", "Onaylandı", "Onay Bekliyor"] },
+        "joinedDate": { "type": "string", "maxLength": 60 },
+        "avatar": { "type": "string", "maxLength": 250000 },
+        "readAnnouncementIds": { "type": "array" },
+        "serverCreatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fullName", "phone", "passwordHash", "authKey", "phoneKey", "neighborhood", "role", "status", "joinedDate", "serverCreatedAt"]
+    },
+    "MemberAuthVault": {
+      "title": "MemberAuthVault",
+      "description": "Credential-keyed member profile accessible only via SHA-256(phone+password) authKey or Admin.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authKey": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "phoneKey": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "firstName": { "type": "string", "maxLength": 60 },
+        "lastName": { "type": "string", "maxLength": 60 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "neighborhood": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "villageAddress": { "type": "string", "maxLength": 240 },
+        "adanaAddress": { "type": "string", "maxLength": 240 },
+        "role": { "type": "string", "enum": ["Üye", "Yönetici"] },
+        "status": { "type": "string", "enum": ["Aktif", "Onaylandı", "Onay Bekliyor"] },
+        "joinedDate": { "type": "string", "maxLength": 60 },
+        "avatar": { "type": "string", "maxLength": 250000 },
+        "readAnnouncementIds": { "type": "array" },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "authKey", "phoneKey", "fullName", "phone", "neighborhood", "role", "status", "joinedDate", "serverCreatedAt"]
+    },
+    "PhoneIndex": {
+      "title": "PhoneIndex",
+      "description": "Opaque SHA-256 phone lookup index preventing duplicate registrations without exposing phone numbers.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serverCreatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "serverCreatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Community announcement (cenaze, dugun, etkinlik, is).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["cenaze", "dugun", "etkinlik", "is"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "dateLabel": { "type": "string", "maxLength": 80 },
+        "timeLabel": { "type": "string", "maxLength": 40 },
+        "location": { "type": "string", "maxLength": 240 },
+        "mapQuery": { "type": "string", "maxLength": 300 },
+        "contactName": { "type": "string", "maxLength": 120 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "employmentType": { "type": "string", "maxLength": 80 },
+        "salaryRange": { "type": "string", "maxLength": 80 },
+        "requirements": { "type": "array" },
+        "burialDate": { "type": "string", "maxLength": 80 },
+        "burialTime": { "type": "string", "maxLength": 40 },
+        "burialPlace": { "type": "string", "maxLength": 200 },
+        "condolenceHouse": { "type": "string", "maxLength": 200 },
+        "condolenceLocation": { "type": "string", "maxLength": 240 },
+        "condolenceMapQuery": { "type": "string", "maxLength": 300 },
+        "capacityType": { "type": "string", "enum": ["unlimited", "limited"] },
+        "capacityLimit": { "type": "number" },
+        "eventQuestions": { "type": "array" },
+        "approvalStatus": { "type": "string", "enum": ["approved", "pending", "rejected"] },
+        "submittedBy": { "type": "string", "maxLength": 120 },
+        "image": { "type": "string", "maxLength": 350000 },
+        "published": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 80 },
+        "createdTimestamp": { "type": "number" },
+        "replies": { "type": "array" }
+      },
+      "required": ["id", "category", "title", "summary", "description", "dateLabel", "location", "approvalStatus", "published", "createdAt"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "Community feed post with likes and comments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorLocation": { "type": "string", "maxLength": 160 },
+        "authorAvatar": { "type": "string", "maxLength": 250000 },
+        "content": { "type": "string", "maxLength": 2500 },
+        "image": { "type": "string", "maxLength": 350000 },
+        "createdAt": { "type": "string", "maxLength": 80 },
+        "likes": { "type": "number" },
+        "likedByMe": { "type": "boolean" },
+        "comments": { "type": "array" },
+        "approvalStatus": { "type": "string", "enum": ["approved", "pending", "rejected"] }
+      },
+      "required": ["id", "authorName", "authorLocation", "content", "createdAt", "likes", "comments", "approvalStatus"]
+    },
+    "StoreProduct": {
+      "title": "StoreProduct",
+      "description": "Association store product item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 80 },
+        "price": { "type": "number" },
+        "description": { "type": "string", "maxLength": 1500 },
+        "image": { "type": "string", "maxLength": 350000 },
+        "accentTone": { "type": "string", "maxLength": 40 },
+        "inStock": { "type": "boolean" },
+        "sizes": { "type": "array" }
+      },
+      "required": ["id", "name", "category", "price", "description", "accentTone", "inStock"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Store order record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "ownerAuthKey": { "type": "string", "maxLength": 64 },
+        "itemsSummary": { "type": "string", "maxLength": 1000 },
+        "totalAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Havale / EFT", "Elden Nakit Ödeme"] },
+        "paymentVerified": { "type": "boolean" },
+        "transferReference": { "type": "string", "maxLength": 120 },
+        "deliveryLocation": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "maxLength": 80 },
+        "date": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "customerName", "itemsSummary", "totalAmount", "paymentMethod", "paymentVerified", "deliveryLocation", "status", "date"]
+    },
+    "SubmissionRecord": {
+      "title": "SubmissionRecord",
+      "description": "Generic validated user submission (event, job, contact, aid, volunteer, report).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerAuthKey": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["id", "status"]
+    },
+    "PublicDirectoryItem": {
+      "title": "PublicDirectoryItem",
+      "description": "Non-PII directory, schedule, banner, story, gallery, or dictionary item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["id"]
+    },
+    "AppSetting": {
+      "title": "AppSetting",
+      "description": "Singleton public configuration or seed marker document.",
+      "type": "object",
+      "properties": {
+        "updatedAt": { "type": "string", "maxLength": 80 }
+      }
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app notification item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "detail": { "type": "string", "maxLength": 1000 },
+        "timeLabel": { "type": "string", "maxLength": 80 },
+        "read": { "type": "boolean" },
+        "targetTab": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "title", "detail", "timeLabel", "read", "targetTab"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Verified administrator records keyed by Firebase Auth UID."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Full member records including pending registrations from all devices."
+    },
+    "/memberAuth/{authKey}": {
+      "schema": { "$ref": "#/entities/MemberAuthVault" },
+      "description": "Credential-keyed member session documents for multi-device phone+password login."
+    },
+    "/memberAuth/{authKey}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Member-owned order mirror scoped by opaque authKey."
+    },
+    "/memberPhones/{phoneKey}": {
+      "schema": { "$ref": "#/entities/PhoneIndex" },
+      "description": "Opaque SHA-256 phone number uniqueness index."
+    },
+    "/memberStatus/{memberId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryItem" },
+      "description": "Non-PII live membership approval status mirror."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Community announcements (cenaze, dugun, etkinlik, is)."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/CommunityPost" },
+      "description": "Community wall posts and comments."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/StoreProduct" },
+      "description": "Official association store catalog."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Store orders visible to administrators."
+    },
+    "/eventApplications/{appId}": {
+      "schema": { "$ref": "#/entities/SubmissionRecord" },
+      "description": "Event participation applications."
+    },
+    "/jobApplications/{appId}": {
+      "schema": { "$ref": "#/entities/SubmissionRecord" },
+      "description": "Job listing applications."
+    },
+    "/contactMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/SubmissionRecord" },
+      "description": "Contact messages sent to board."
+    },
+    "/aidRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/SubmissionRecord" },
+      "description": "Confidential solidarity and aid requests."
+    },
+    "/volunteers/{volId}": {
+      "schema": { "$ref": "#/entities/SubmissionRecord" },
+      "description": "Volunteer applications."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/SubmissionRecord" },
+      "description": "Moderation reports submitted by members."
+    },
+    "/promoSlides/{slideId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryItem" },
+      "description": "Home promo carousel slides."
+    },
+    "/adBanners/{bannerId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryItem" },
+      "description": "Sponsor advertisement banners."
+    },
+    "/busSchedules/{rowId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryItem" },
+      "description": "Line 405 bus schedule rows."
+    },
+    "/dolmusStops/{stopId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryItem" },
+      "description": "Local dolmus stop contacts."
+    },
+    "/boardMembers/{boardId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryItem" },
+      "description": "Association board members directory."
+    },
+    "/importantPhones/{phoneId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryItem" },
+      "description": "Emergency and important local phone numbers."
+    },
+    "/cultureStories/{storyId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryItem" },
+      "description": "Cultural stories and folk songs."
+    },
+    "/galleryPhotos/{photoId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryItem" },
+      "description": "Community photo gallery items."
+    },
+    "/lugatEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryItem" },
+      "description": "Local Sihli dialect dictionary entries."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Broadcast and admin notifications."
+    },
+    "/scheduledNotifications/{schedId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Admin scheduled notification queue."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSetting" },
+      "description": "Association configuration documents (about, youtube, social, bank, volunteerAreas, seedState)."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/AppSetting" },
+      "description": "Startup Firestore connection check document."
+    }
+  }
+}

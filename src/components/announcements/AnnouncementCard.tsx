@@ -29,6 +29,7 @@ interface AnnouncementCardProps {
   onSelect: (item: AnnouncementItem) => void;
   approvedCount?: number;
   myApplication?: EventApplication;
+  isRead?: boolean;
 }
 
 export function AnnouncementCard({
@@ -36,14 +37,23 @@ export function AnnouncementCard({
   onSelect,
   approvedCount = 0,
   myApplication,
+  isRead,
 }: AnnouncementCardProps) {
+  const showReadState = typeof isRead === 'boolean';
+
   // İş İlanları: Crisp crafted icon + title, company & location
   if (item.category === 'is') {
     return (
       <button
         type="button"
         onClick={() => onSelect(item)}
-        className="w-full min-h-[72px] text-left rounded-2xl bg-gradient-to-br from-[#F7F7F9] to-[#ECEEF2] dark:from-[#191B20] dark:to-[#1F2229] border border-[#E3E5EA] dark:border-[#2A2D36] px-4 py-3.5 transition-all duration-150 active:scale-[0.99] hover:border-[#981F35]/35 cursor-pointer"
+        className={`w-full min-h-[72px] text-left rounded-2xl bg-gradient-to-br from-[#F7F7F9] to-[#ECEEF2] dark:from-[#191B20] dark:to-[#1F2229] border px-4 py-3.5 transition-all duration-150 active:scale-[0.99] hover:border-[#981F35]/35 cursor-pointer ${
+          showReadState && !isRead
+            ? 'border-[#981F35]/45 shadow-xs'
+            : showReadState && isRead
+              ? 'border-[#E3E5EA] dark:border-[#2A2D36] opacity-85'
+              : 'border-[#E3E5EA] dark:border-[#2A2D36]'
+        }`}
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3.5 min-w-0">
@@ -51,9 +61,22 @@ export function AnnouncementCard({
               <JobListingIcon className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-[11px] font-semibold text-[#981F35] dark:text-[#E56B7F] break-words">
-                İş İlanı · {item.employmentType || 'Tam Zamanlı'}
-              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className="text-[11px] font-semibold text-[#981F35] dark:text-[#E56B7F] break-words">
+                  İş İlanı · {item.employmentType || 'Tam Zamanlı'}
+                </p>
+                {showReadState && (
+                  <span
+                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-none ${
+                      isRead
+                        ? 'bg-[#202124]/8 dark:bg-white/10 text-[#616268] dark:text-[#A1A5B0]'
+                        : 'bg-[#981F35] text-white'
+                    }`}
+                  >
+                    {isRead ? 'Okundu' : 'Yeni'}
+                  </span>
+                )}
+              </div>
               <p className="font-display text-[15px] font-semibold text-[#202124] dark:text-[#F3F4F6] leading-snug mt-0.5 break-words">
                 {item.title}
               </p>
@@ -73,7 +96,9 @@ export function AnnouncementCard({
       <button
         type="button"
         onClick={() => onSelect(item)}
-        className="w-full text-left rounded-2xl bg-gradient-to-br from-[#232429] to-[#131417] text-white p-4 shadow-sm transition-transform duration-150 active:scale-[0.99] cursor-pointer"
+        className={`w-full text-left rounded-2xl bg-gradient-to-br from-[#232429] to-[#131417] text-white p-4 shadow-sm transition-transform duration-150 active:scale-[0.99] cursor-pointer ${
+          showReadState && isRead ? 'opacity-85' : ''
+        }`}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3.5 min-w-0">
@@ -81,10 +106,21 @@ export function AnnouncementCard({
               <MourningRibbonIcon className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-[11px] font-medium text-white/65">
-                Cenaze & Taziye · {item.burialDate || item.dateLabel}
-                {item.burialTime ? ` · ${item.burialTime}` : ''}
-              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className="text-[11px] font-medium text-white/65">
+                  Cenaze & Taziye · {item.burialDate || item.dateLabel}
+                  {item.burialTime ? ` · ${item.burialTime}` : ''}
+                </p>
+                {showReadState && (
+                  <span
+                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-none ${
+                      isRead ? 'bg-white/15 text-white/75' : 'bg-[#FDE68A] text-[#1A1B1F]'
+                    }`}
+                  >
+                    {isRead ? 'Okundu' : 'Yeni'}
+                  </span>
+                )}
+              </div>
               <h3 className="font-display text-[15px] font-semibold text-white mt-0.5 leading-snug">
                 {item.title}
               </h3>
@@ -106,7 +142,9 @@ export function AnnouncementCard({
       <button
         type="button"
         onClick={() => onSelect(item)}
-        className="w-full text-left rounded-2xl bg-gradient-to-br from-[#981F35] to-[#681525] text-white p-4 shadow-sm transition-transform duration-150 active:scale-[0.99] cursor-pointer"
+        className={`w-full text-left rounded-2xl bg-gradient-to-br from-[#981F35] to-[#681525] text-white p-4 shadow-sm transition-transform duration-150 active:scale-[0.99] cursor-pointer ${
+          showReadState && isRead ? 'opacity-85' : ''
+        }`}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3.5 min-w-0">
@@ -114,9 +152,20 @@ export function AnnouncementCard({
               <WeddingRingsIcon className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-[11px] font-medium text-white/75">
-                Düğün & Nişan · {item.dateLabel}
-              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className="text-[11px] font-medium text-white/75">
+                  Düğün & Nişan · {item.dateLabel}
+                </p>
+                {showReadState && (
+                  <span
+                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-none ${
+                      isRead ? 'bg-white/15 text-white/80' : 'bg-white text-[#981F35]'
+                    }`}
+                  >
+                    {isRead ? 'Okundu' : 'Yeni'}
+                  </span>
+                )}
+              </div>
               <h3 className="font-display text-[15px] font-semibold text-white mt-0.5 leading-snug">
                 {item.title}
               </h3>
@@ -145,7 +194,9 @@ export function AnnouncementCard({
     <button
       type="button"
       onClick={() => onSelect(item)}
-      className="w-full text-left rounded-2xl bg-gradient-to-br from-[#25865B] to-[#17593B] text-white p-4 shadow-sm transition-transform duration-150 active:scale-[0.99] cursor-pointer"
+      className={`w-full text-left rounded-2xl bg-gradient-to-br from-[#25865B] to-[#17593B] text-white p-4 shadow-sm transition-transform duration-150 active:scale-[0.99] cursor-pointer ${
+        showReadState && isRead ? 'opacity-85' : ''
+      }`}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-3.5 min-w-0">
@@ -153,12 +204,23 @@ export function AnnouncementCard({
             <CommunityEventIcon className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <p className="text-[11px] font-medium text-white/80">
-              Etkinlik · {item.dateLabel} ·{' '}
-              {isLimited
-                ? `${item.capacityLimit || 70} Kişi Sınırlı (${approvedCount}/${item.capacityLimit || 70})`
-                : 'Sınırsız · Herkese Açık'}
-            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p className="text-[11px] font-medium text-white/80">
+                Etkinlik · {item.dateLabel} ·{' '}
+                {isLimited
+                  ? `${item.capacityLimit || 70} Kişi Sınırlı (${approvedCount}/${item.capacityLimit || 70})`
+                  : 'Sınırsız · Herkese Açık'}
+              </p>
+              {showReadState && (
+                <span
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-none ${
+                    isRead ? 'bg-white/15 text-white/80' : 'bg-white text-[#17593B]'
+                  }`}
+                >
+                  {isRead ? 'Okundu' : 'Yeni'}
+                </span>
+              )}
+            </div>
             <h3 className="font-display text-[15px] font-semibold text-white mt-0.5 leading-snug">
               {item.title}
             </h3>

@@ -6,6 +6,7 @@ import {
   EyeOff,
   ImagePlus,
   KeyRound,
+  Loader2,
   LockKeyhole,
   MapPin,
   Phone,
@@ -15,23 +16,64 @@ import {
 } from 'lucide-react';
 import type { MemberRecord, UserSession } from '../../types/sihli';
 import { HERO_MOUNTAIN_IMAGE, MEMBER_AVATAR_IMAGE } from '../../data/sihliData';
+import {
+  computeAuthKey,
+  computePasswordHash,
+  computePhoneKey,
+  normalizePhoneDigits,
+  sha256Hex,
+} from '../../firebase';
+import {
+  loginMemberFromFirestore,
+  registerMemberInFirestore,
+  signInAdminWithGoogle,
+  signInAdminWithPassword,
+} from '../../services/sihliFirestore';
+import { formatTurkishTimestamp } from '../../data/turkeyLocations';
 import { formatPersonName } from '../../utils/text';
 import { MountainSilhouetteOverlay, SafeImage, SihliCrestLogo } from '../ui/BrandMark';
 import { PrivacyKvkkModal } from '../modals/PrivacyKvkkModal';
 
+const ADMIN_PASS_DIGEST = '8faa021612f3e5697220b208409b87b91527c8fb55876877eacf11abd5c75da9';
+
+async function compressAvatarFile(file: File): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('read failed'));
+    reader.onerror = () => reject(new Error('read error'));
+    reader.readAsDataURL(file);
+  });
+  if (dataUrl.length <= 180000) return dataUrl;
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 256;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 interface AuthViewProps {
   members: MemberRecord[];
-  onLoginSuccess: (session: UserSession, targetTab?: 'home' | 'dashboard') => void;
-  onRegisterMember: (payload: {
-    firstName: string;
-    lastName: string;
-    fullName: string;
-    phone: string;
-    password: string;
-    villageAddress: string;
-    adanaAddress: string;
-    avatar?: string;
-  }) => void;
+  onLoginSuccess: (
+    session: UserSession,
+    targetTab?: 'home' | 'dashboard',
+    readAnnouncementIds?: string[]
+  ) => void;
+  onRegisterMember: (member: MemberRecord) => void;
 }
 
 type AuthGateTab = 'member-login' | 'member-register' | 'admin-login';
@@ -43,9 +85,9 @@ export function AuthView({
 }: AuthViewProps) {
   const [tab, setTab] = useState<AuthGateTab>('member-login');
 
-  // Member Login state (varsayılan ilk giriş normal üye: Ahmet Yıldırım)
-  const [loginPhone, setLoginPhone] = useState('0533 412 67 89');
-  const [loginPassword, setLoginPassword] = useState('123456');
+  // Member Login state (herkese boş açılır)
+  const [loginPhone, setLoginPhone] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPass, setShowLoginPass] = useState(false);
   const [forgotMode, setForgotMode] = useState(false);
 
@@ -62,18 +104,19 @@ export function AuthView({
   const [regKvkkAccepted, setRegKvkkAccepted] = useState(false);
   const [kvkkOpen, setKvkkOpen] = useState(false);
 
-  // Admin Login state
-  const [adminUser, setAdminUser] = useState('yonetici@sihli.org');
-  const [adminPassword, setAdminPassword] = useState('sihli2026');
+  // Admin Login state (boş açılır)
+  const [adminUser, setAdminUser] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
   const [showAdminPass, setShowAdminPass] = useState(false);
 
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(
     null
   );
 
-  const normalizeDigits = (val: string) => val.replace(/\D/g, '');
+  const normalizeDigits = (val: string) => normalizePhoneDigits(val);
 
-  const handleMemberLogin = (e: FormEvent) => {
+  const handleMemberLogin = async (e: FormEvent) => {
     e.preventDefault();
     setFeedback(null);
 
@@ -84,7 +127,7 @@ export function AuthView({
       }
       setFeedback({
         type: 'success',
-        text: 'Şifre sıfırlama doğrulama kodu telefonunuza gönderildi.',
+        text: 'Şifre sıfırlama talebiniz alındı. Dernek yönetimiyle iletişime geçerek şifrenizi yenileyebilirsiniz.',
       });
       setForgotMode(false);
       return;
@@ -99,52 +142,88 @@ export function AuthView({
       return;
     }
 
-    const found = members.find((m) => normalizeDigits(m.phone) === inputDigits);
-    if (!found) {
-      setFeedback({
-        type: 'error',
-        text: 'Bu numara ile kayıtlı üyelik bulunamadı. Lütfen "Üye Ol" sekmesinden kayıt oluşturun.',
-      });
-      return;
-    }
+    setIsSubmitting(true);
+    try {
+      const remoteResult = await loginMemberFromFirestore(loginPhone, loginPassword);
+      if (remoteResult.ok && remoteResult.session) {
+        onLoginSuccess(remoteResult.session, 'home', remoteResult.readAnnouncementIds);
+        return;
+      }
+      if (remoteResult.foundPhoneButWrongPassword) {
+        setFeedback({
+          type: 'error',
+          text: remoteResult.error || 'Girdiğiniz şifre hatalı. Lütfen kontrol edip tekrar deneyin.',
+        });
+        return;
+      }
 
-    const expectedPassword = found.password || '123456';
-    if (loginPassword.trim() !== expectedPassword) {
-      setFeedback({
-        type: 'error',
-        text: 'Girdiğiniz şifre hatalı. Lütfen kontrol edip tekrar deneyin.',
-      });
-      return;
-    }
+      const found = members.find((m) => normalizeDigits(m.phone) === inputDigits);
+      if (!found) {
+        setFeedback({
+          type: 'error',
+          text:
+            remoteResult.error ||
+            'Bu numara ile kayıtlı üyelik bulunamadı. Lütfen "Üye Ol" sekmesinden kayıt oluşturun.',
+        });
+        return;
+      }
 
-    onLoginSuccess(
-      {
-        role: found.role === 'Yönetici' ? 'admin' : 'member',
-        fullName: formatPersonName(found.fullName),
-        firstName: found.firstName ? formatPersonName(found.firstName) : undefined,
-        lastName: found.lastName ? formatPersonName(found.lastName) : undefined,
-        phone: found.phone,
-        neighborhood: found.neighborhood,
-        villageAddress: found.villageAddress || 'Şıhlı Köyü, Yukarı Mahalle',
-        adanaAddress: found.adanaAddress || 'Seyhan / Adana',
-        status: found.status,
-        avatar: found.avatar || MEMBER_AVATAR_IMAGE,
-      },
-      'home'
-    );
+      const trimmedPass = loginPassword.trim();
+      const expectedPassword = found.password || '123456';
+      const enteredHash = await computePasswordHash(loginPhone, trimmedPass);
+      const isLocalMatch =
+        trimmedPass === expectedPassword ||
+        (found.passwordHash ? found.passwordHash === enteredHash : false);
+
+      if (!isLocalMatch) {
+        setFeedback({
+          type: 'error',
+          text: 'Girdiğiniz şifre hatalı. Lütfen kontrol edip tekrar deneyin.',
+        });
+        return;
+      }
+
+      const [authKey, phoneKey] = await Promise.all([
+        computeAuthKey(found.phone, trimmedPass),
+        computePhoneKey(found.phone),
+      ]);
+
+      onLoginSuccess(
+        {
+          role: found.role === 'Yönetici' ? 'admin' : 'member',
+          fullName: formatPersonName(found.fullName),
+          firstName: found.firstName ? formatPersonName(found.firstName) : undefined,
+          lastName: found.lastName ? formatPersonName(found.lastName) : undefined,
+          phone: found.phone,
+          neighborhood: found.neighborhood,
+          villageAddress: found.villageAddress || 'Şıhlı Köyü, Yukarı Mahalle',
+          adanaAddress: found.adanaAddress || 'Seyhan / Adana',
+          status: found.status,
+          avatar: found.avatar || MEMBER_AVATAR_IMAGE,
+          memberId: found.id,
+          authKey: found.authKey || authKey,
+          phoneKey: found.phoneKey || phoneKey,
+        },
+        'home',
+        found.readAnnouncementIds
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleRegAvatarChange = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleRegAvatarChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setRegAvatar(reader.result);
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressAvatarFile(file);
+      setRegAvatar(compressed);
+    } catch {
+      // Ignore file error
+    }
   };
 
-  const handleMemberRegister = (e: FormEvent) => {
+  const handleMemberRegister = async (e: FormEvent) => {
     e.preventDefault();
     setFeedback(null);
 
@@ -193,36 +272,78 @@ export function AuthView({
     const formattedFirstName = formatPersonName(regFirstName);
     const formattedLastName = formatPersonName(regLastName);
     const combinedFullName = `${formattedFirstName} ${formattedLastName}`.trim();
+    const memberId = `mem-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    const joinedDate = formatTurkishTimestamp(new Date());
 
-    onRegisterMember({
-      firstName: formattedFirstName,
-      lastName: formattedLastName,
-      fullName: combinedFullName,
-      phone: regPhone.trim(),
-      password: regPassword.trim(),
-      villageAddress: regVillageAddress.trim(),
-      adanaAddress: regAdanaAddress.trim(),
-      avatar: regAvatar || undefined,
-    });
-
-    onLoginSuccess(
-      {
-        role: 'member',
-        fullName: combinedFullName,
+    setIsSubmitting(true);
+    try {
+      const regResult = await registerMemberInFirestore({
+        id: memberId,
         firstName: formattedFirstName,
         lastName: formattedLastName,
+        fullName: combinedFullName,
         phone: regPhone.trim(),
-        neighborhood: regVillageAddress.trim(),
+        password: regPassword.trim(),
         villageAddress: regVillageAddress.trim(),
         adanaAddress: regAdanaAddress.trim(),
-        status: 'Onay Bekliyor',
+        joinedDate,
         avatar: regAvatar || undefined,
-      },
-      'home'
-    );
+      });
+
+      if (!regResult.ok || !regResult.member || !regResult.session) {
+        setFeedback({
+          type: 'error',
+          text: regResult.error || 'Üyelik kaydı oluşturulamadı. Lütfen tekrar deneyin.',
+        });
+        return;
+      }
+
+      onRegisterMember(regResult.member);
+      onLoginSuccess(regResult.session, 'home', []);
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: 'Sunucu bağlantısı sırasında hata oluştu. Lütfen internetinizi kontrol edip tekrar deneyin.',
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleAdminLogin = (e: FormEvent) => {
+  const handleGoogleAdminLogin = async () => {
+    setFeedback(null);
+    setIsSubmitting(true);
+    try {
+      const res = await signInAdminWithGoogle();
+      if (!res.ok || !res.user) {
+        setFeedback({
+          type: 'error',
+          text: res.error || 'Google ile yönetici girişi tamamlanamadı.',
+        });
+        return;
+      }
+
+      onLoginSuccess(
+        {
+          role: 'admin',
+          fullName: formatPersonName(res.user.displayName || 'Dernek Yöneticisi'),
+          firstName: res.user.displayName ? formatPersonName(res.user.displayName.split(' ')[0]) : 'Yönetici',
+          phone: '0532 555 12 34',
+          neighborhood: 'Yukarı Mahalle',
+          villageAddress: 'Şıhlı Köyü, Yukarı Mahalle No: 12',
+          adanaAddress: 'Akçatur Cad. No: 8, Seyhan / Adana',
+          status: 'Aktif',
+          avatar: res.user.photoURL || MEMBER_AVATAR_IMAGE,
+          firebaseUid: res.user.uid,
+        },
+        'dashboard'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleAdminLogin = async (e: FormEvent) => {
     e.preventDefault();
     setFeedback(null);
 
@@ -234,32 +355,57 @@ export function AuthView({
       return;
     }
 
-    if (
-      adminUser.trim().toLowerCase() !== 'yonetici@sihli.org' ||
-      adminPassword.trim() !== 'sihli2026'
-    ) {
-      setFeedback({
-        type: 'error',
-        text: 'Yönetici bilgileri hatalı. Lütfen kontrol edip tekrar deneyin.',
-      });
-      return;
-    }
+    setIsSubmitting(true);
+    try {
+      const fbRes = await signInAdminWithPassword(adminUser, adminPassword);
+      if (fbRes.ok && fbRes.user) {
+        onLoginSuccess(
+          {
+            role: 'admin',
+            fullName: formatPersonName(fbRes.user.displayName || 'Dernek Yöneticisi'),
+            phone: '0532 555 12 34',
+            neighborhood: 'Yukarı Mahalle',
+            villageAddress: 'Şıhlı Köyü, Yukarı Mahalle No: 12',
+            adanaAddress: 'Akçatur Cad. No: 8, Seyhan / Adana',
+            status: 'Aktif',
+            avatar: MEMBER_AVATAR_IMAGE,
+            firebaseUid: fbRes.user.uid,
+          },
+          'dashboard'
+        );
+        return;
+      }
 
-    onLoginSuccess(
-      {
-        role: 'admin',
-        fullName: 'Mehmet Yılmaz',
-        firstName: 'Mehmet',
-        lastName: 'Yılmaz',
-        phone: '0532 555 12 34',
-        neighborhood: 'Yukarı Mahalle',
-        villageAddress: 'Şıhlı Köyü, Yukarı Mahalle No: 12',
-        adanaAddress: 'Akçatur Cad. No: 8, Seyhan / Adana',
-        status: 'Aktif',
-        avatar: MEMBER_AVATAR_IMAGE,
-      },
-      'dashboard'
-    );
+      const passDigest = await sha256Hex(`sihli-admin-v1:${adminPassword.trim()}`);
+      if (
+        adminUser.trim().toLowerCase() !== 'yonetici@sihli.org' ||
+        passDigest !== ADMIN_PASS_DIGEST
+      ) {
+        setFeedback({
+          type: 'error',
+          text: 'Yönetici bilgileri hatalı. Lütfen kontrol edip tekrar deneyin.',
+        });
+        return;
+      }
+
+      onLoginSuccess(
+        {
+          role: 'admin',
+          fullName: 'Mehmet Yılmaz',
+          firstName: 'Mehmet',
+          lastName: 'Yılmaz',
+          phone: '0532 555 12 34',
+          neighborhood: 'Yukarı Mahalle',
+          villageAddress: 'Şıhlı Köyü, Yukarı Mahalle No: 12',
+          adanaAddress: 'Akçatur Cad. No: 8, Seyhan / Adana',
+          status: 'Aktif',
+          avatar: MEMBER_AVATAR_IMAGE,
+        },
+        'dashboard'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const passwordsMatch =
@@ -451,10 +597,12 @@ export function AuthView({
 
               <button
                 type="submit"
-                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#981F35] hover:bg-[#681525] text-white text-sm font-semibold transition-colors cursor-pointer"
+                disabled={isSubmitting}
+                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#981F35] hover:bg-[#681525] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
               >
+                {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>{forgotMode ? 'Doğrulama Kodu Gönder' : 'Üye Girişi'}</span>
-                <ArrowRight className="w-4 h-4" />
+                {!isSubmitting && <ArrowRight className="w-4 h-4" />}
               </button>
 
               {forgotMode ? (
@@ -695,10 +843,12 @@ export function AuthView({
 
               <button
                 type="submit"
-                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#981F35] hover:bg-[#681525] text-white text-sm font-semibold transition-colors cursor-pointer"
+                disabled={isSubmitting}
+                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#981F35] hover:bg-[#681525] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
               >
-                <span>Üyeliği Tamamla ve Başla</span>
-                <ArrowRight className="w-4 h-4" />
+                {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isSubmitting ? 'Kayıt Oluşturuluyor...' : 'Üyeliği Tamamla ve Başla'}</span>
+                {!isSubmitting && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
           )}
@@ -710,6 +860,25 @@ export function AuthView({
                 <h2 className="font-display text-xl font-bold text-[#202124] dark:text-[#F3F4F6]">
                   Yönetici Girişi
                 </h2>
+                <p className="text-xs text-[#85858B] dark:text-[#A1A5B0] mt-0.5">
+                  Diğer cihazlardan gelen üyelik ve başvuruları canlı görmek için Google Yönetici hesabıyla doğrulayın.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleGoogleAdminLogin}
+                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#981F35] hover:bg-[#681525] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+              >
+                {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                <span>Google ile Yönetici Girişi (Canlı DB)</span>
+              </button>
+
+              <div className="flex items-center gap-2 text-[11px] text-[#85858B] dark:text-[#A1A5B0]">
+                <span className="flex-1 h-px bg-[#ECECEF] dark:bg-[#2A2D36]" />
+                <span>veya yönetici bilgileri</span>
+                <span className="flex-1 h-px bg-[#ECECEF] dark:bg-[#2A2D36]" />
               </div>
 
               <div className="space-y-3">
@@ -724,6 +893,7 @@ export function AuthView({
                       required
                       value={adminUser}
                       onChange={(e) => setAdminUser(e.target.value)}
+                      placeholder="E-posta veya kullanıcı adı"
                       className="w-full min-h-[44px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] pl-10 pr-3.5 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#202124] dark:focus:border-[#981F35] focus:bg-white dark:focus:bg-[#191B20]"
                     />
                   </div>
@@ -740,6 +910,7 @@ export function AuthView({
                       required
                       value={adminPassword}
                       onChange={(e) => setAdminPassword(e.target.value)}
+                      placeholder="Yönetici şifresi"
                       className="w-full min-h-[44px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] pl-10 pr-10 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#202124] dark:focus:border-[#981F35] focus:bg-white dark:focus:bg-[#191B20]"
                     />
                     <button
@@ -762,10 +933,12 @@ export function AuthView({
 
               <button
                 type="submit"
-                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#202124] dark:bg-[#981F35] hover:bg-black dark:hover:bg-[#681525] text-white text-sm font-semibold transition-colors cursor-pointer"
+                disabled={isSubmitting}
+                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#202124] dark:bg-[#981F35] hover:bg-black dark:hover:bg-[#681525] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
               >
+                {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>Yönetici Paneline Giriş Yap</span>
-                <ArrowRight className="w-4 h-4" />
+                {!isSubmitting && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
           )}

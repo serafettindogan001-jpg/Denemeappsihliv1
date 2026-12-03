@@ -43,6 +43,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  ShieldCheck,
   ShoppingBag,
   Smartphone,
   Sparkles,
@@ -236,6 +237,9 @@ interface DashboardViewProps {
   onReplyAidRequest: (reqId: string, text: string) => void;
   onReplyAnnouncement: (annId: string, text: string) => void;
   onNotify?: (msg: string) => void;
+  isFirebaseAdminVerified?: boolean;
+  firebaseAdminEmail?: string | null;
+  onVerifyFirebaseAdmin?: () => void;
 }
 
 type DashboardSection =
@@ -394,6 +398,9 @@ export function DashboardView({
   onReplyAidRequest,
   onReplyAnnouncement,
   onNotify,
+  isFirebaseAdminVerified = false,
+  firebaseAdminEmail,
+  onVerifyFirebaseAdmin,
 }: DashboardViewProps) {
   const [section, setSection] = useState<DashboardSection>('overview');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1830,6 +1837,41 @@ export function DashboardView({
         )}
 
         <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 pb-10 space-y-6">
+          {!isFirebaseAdminVerified ? (
+            <div className="rounded-2xl bg-[#981F35]/8 dark:bg-[#981F35]/18 border border-[#981F35]/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <ShieldCheck className="w-5 h-5 text-[#981F35] dark:text-[#E56B7F] shrink-0 mt-0.5" />
+                <div className="text-xs space-y-0.5">
+                  <p className="font-display text-sm font-bold text-[#202124] dark:text-[#F3F4F6]">
+                    Canlı Çoklu Cihaz Veritabanı Doğrulaması Gerekli
+                  </p>
+                  <p className="text-[#5E5E64] dark:text-[#A1A5B0] leading-relaxed">
+                    Başka cihazlardan açılan yeni üyelik başvurularını, siparişleri ve formları anlık görebilmek için yönetici Google hesabınızla (<span className="font-mono font-semibold">serafettindoantoplanti@gmail.com</span>) doğrulama yapın.
+                  </p>
+                </div>
+              </div>
+              {onVerifyFirebaseAdmin && (
+                <button
+                  type="button"
+                  onClick={onVerifyFirebaseAdmin}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#981F35] hover:bg-[#681525] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Google ile Doğrula</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            firebaseAdminEmail && (
+              <div className="rounded-xl bg-[#25865B]/8 dark:bg-[#25865B]/15 border border-[#25865B]/25 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-[#25865B] dark:text-[#4ADE80]">
+                <span className="inline-flex items-center gap-2 font-medium">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>Canlı Firestore veritabanı senkronizasyonu aktif ({firebaseAdminEmail})</span>
+                </span>
+              </div>
+            )
+          )}
+
           {/* 1. OVERVIEW & EKSİKLERİ GÖR */}
           {section === 'overview' && (
             <>

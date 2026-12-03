@@ -90,6 +90,33 @@ import { AnnouncementDetailModal } from './components/announcements/Announcement
 import { CreateSheetModal, type SheetMode } from './components/modals/CreateSheetModal';
 import { CartModal, NotificationsModal } from './components/modals/CartAndNotificationsModal';
 import { GlobalSearchModal } from './components/modals/GlobalSearchModal';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { collection, doc, onSnapshot } from 'firebase/firestore';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  sanitizeFirestoreId,
+} from './firebase';
+import {
+  checkIsFirebaseAdmin,
+  deleteCollectionDoc,
+  saveAppSettingDoc,
+  saveCollectionDoc,
+  saveOrderWithMirror,
+  savePublicCatalogDoc,
+  seedInitialFirestoreData,
+  signInAdminWithGoogle,
+  subscribePublicCollections,
+  syncMemberProfileSelf,
+  syncMemberReadAnnouncements,
+  updateAnnouncementRepliesInFirestore,
+  updateMemberStatusByAdmin,
+  updateOrderWithMirror,
+  updatePostCommentsInFirestore,
+  updatePostLikesInFirestore,
+} from './services/sihliFirestore';
 import { SponsorDetailModal } from './components/modals/SponsorDetailModal';
 import { WelcomeSplashView } from './components/views/WelcomeSplashView';
 
@@ -130,6 +157,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [activeServiceTab, setActiveServiceTab] = useState<ServicePanelTab>('job-applications');
   const [serviceViewMode, setServiceViewMode] = useState<'menu' | 'detail'>('menu');
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isFirebaseAdmin, setIsFirebaseAdmin] = useState(false);
 
   const isDarkRef = useRef(isDark);
   isDarkRef.current = isDark;
@@ -626,7 +655,11 @@ export default function App() {
   }, []);
 
   const handleLoginSuccess = useCallback(
-    (newSession: UserSession, targetTab?: 'home' | 'dashboard') => {
+    (
+      newSession: UserSession,
+      targetTab?: 'home' | 'dashboard',
+      remoteReadAnnouncementIds?: string[]
+    ) => {
       const formattedFullName = formatPersonName(newSession.fullName);
       setSession({
         ...newSession,
@@ -634,6 +667,9 @@ export default function App() {
         firstName: newSession.firstName ? formatPersonName(newSession.firstName) : undefined,
         lastName: newSession.lastName ? formatPersonName(newSession.lastName) : undefined,
       });
+      if (Array.isArray(remoteReadAnnouncementIds)) {
+        setReadAnnouncementIds(remoteReadAnnouncementIds);
+      }
       const queuedTab = pendingNotificationTabRef.current;
       pendingNotificationTabRef.current = null;
       const resolvedTab =
@@ -655,42 +691,19 @@ export default function App() {
   );
 
   const handleRegisterMember = useCallback(
-    (payload: {
-      firstName: string;
-      lastName: string;
-      fullName: string;
-      phone: string;
-      password: string;
-      villageAddress: string;
-      adanaAddress: string;
-      avatar?: string;
-    }) => {
-      const firstName = formatPersonName(payload.firstName);
-      const lastName = formatPersonName(payload.lastName);
-      const fullName = formatPersonName(payload.fullName) || `${firstName} ${lastName}`.trim();
-      const newMember: MemberRecord = {
-        id: `mem-${Date.now()}`,
-        fullName,
-        firstName,
-        lastName,
-        phone: payload.phone,
-        password: payload.password,
-        neighborhood: payload.villageAddress,
-        villageAddress: payload.villageAddress,
-        adanaAddress: payload.adanaAddress,
-        role: 'Üye',
-        status: 'Onay Bekliyor',
-        joinedDate: '30 Kasım 2026',
-        avatar: payload.avatar,
-      };
-      setMembers((prev) => [newMember, ...prev]);
-      showToast('Üyelik başvurunuz alındı. Hoşgeldiniz!');
+    (newMember: MemberRecord) => {
+      setMembers((prev) => [newMember, ...prev.filter((m) => m.id !== newMember.id)]);
+      setReadAnnouncementIds([]);
+      showToast('Üyelik başvurunuz alındı ve veritabanına kaydedildi. Hoşgeldiniz!');
     },
     [showToast]
   );
 
   const handleUpdateAvatar = useCallback(
     (avatarDataUrl: string) => {
+      if (session?.authKey) {
+        void syncMemberProfileSelf(session.authKey, { avatar: avatarDataUrl });
+      }
       setSession((prev) => {
         if (!prev) return prev;
         setMembers((memPrev) =>
@@ -704,10 +717,11 @@ export default function App() {
       });
       showToast('Profil fotoğrafınız güncellendi.');
     },
-    [showToast]
+    [session?.authKey, showToast]
   );
 
   const handleLogout = useCallback(() => {
+    void signOut(auth).catch(() => undefined);
     setSession(null);
     setActiveTab('home');
     setSearchModalOpen(false);
@@ -715,6 +729,158 @@ export default function App() {
     setNotificationsModalOpen(false);
     setSelectedSponsor(null);
   }, []);
+
+  const handleVerifyFirebaseAdmin = useCallback(async () => {
+    const res = await signInAdminWithGoogle();
+    if (!res.ok) {
+      showToast(res.error || 'Google doğrulaması tamamlanamadı.');
+      return;
+    }
+    showToast('Google Yönetici doğrulaması başarılı! Canlı veritabanı bağlandı.');
+  }, [showToast]);
+
+  // Firebase Auth listener & automatic seed when Admin connects
+  useEffect(() => {
+    return onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      const adminOk = await checkIsFirebaseAdmin(user);
+      setIsFirebaseAdmin(adminOk);
+      if (adminOk) {
+        void seedInitialFirestoreData();
+      }
+    });
+  }, []);
+
+  // Live Firestore subscriptions (public catalogs + admin-scoped member/order/submission lists)
+  useEffect(() => {
+    return subscribePublicCollections(isFirebaseAdmin, {
+      onAnnouncements: (items) => setAnnouncements(sortAnnouncementsNewestFirst(items)),
+      onPosts: (items) =>
+        setPosts((prev) => {
+          const likedIds = new Set(prev.filter((p) => p.likedByMe).map((p) => p.id));
+          return items.map((p) => ({ ...p, likedByMe: likedIds.has(p.id) || Boolean(p.likedByMe) }));
+        }),
+      onProducts: (items) => setProducts(items),
+      onPromoSlides: (items) =>
+        setPromoSlides(
+          items.map((slide) => ({
+            ...slide,
+            image: resolveLocalAssetUrl(slide.image, HERO_MOUNTAIN_IMAGE),
+            published: slide.published !== false,
+          }))
+        ),
+      onAdBanners: (items) =>
+        setAdBanners(
+          items.map((ad) => ({
+            ...ad,
+            logoImage: ad.logoImage ? resolveLocalAssetUrl(ad.logoImage) : undefined,
+            backgroundImage: resolveLocalAssetUrl(ad.backgroundImage, HERO_MOUNTAIN_IMAGE),
+          }))
+        ),
+      onBusSchedules: (items) => setBusSchedules(items),
+      onDolmusStops: (items) => setDolmusStops(items),
+      onBoardMembers: (items) => setBoardMembers(items),
+      onImportantPhones: (items) => setImportantPhones(items),
+      onCultureStories: (items) => setCultureStories(items),
+      onGalleryPhotos: (items) => setGalleryPhotos(items),
+      onLugatEntries: (items) => setLugatEntries(items),
+      onNotifications: (items) =>
+        setNotifications((prev) => {
+          const readMap = new Map(prev.map((n) => [n.id, n.read]));
+          return items.map((n) => ({ ...n, read: readMap.get(n.id) ?? Boolean(n.read) }));
+        }),
+      onAboutConfig: (cfg) => setAboutConfig(cfg),
+      onYoutubeConfig: (cfg) => setYoutubeConfig(cfg),
+      onSocialMedia: (cfg) => setSocialMedia(cfg),
+      onBankTransferInfo: (cfg) => setBankTransferInfo(cfg),
+      onVolunteerAreas: (areas) => setVolunteerAreas(areas),
+      onMembers: (items) => setMembers(items),
+      onOrders: (items) => setOrders(items),
+      onEventApplications: (items) => setEventApplications(items),
+      onJobApplications: (items) => setJobApplications(items),
+      onContactMessages: (items) => setContactMessages(items),
+      onAidRequests: (items) => setAidRequests(items),
+      onVolunteers: (items) => setVolunteers(items),
+      onReports: (items) => setReports(items),
+      onScheduledNotifications: (items) => setScheduledNotifications(items),
+    });
+  }, [isFirebaseAdmin]);
+
+  // Member-scoped live sync for approval status, read announcements, and own orders
+  useEffect(() => {
+    const unsubs: (() => void)[] = [];
+    if (session?.memberId) {
+      const safeMemId = sanitizeFirestoreId(session.memberId);
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'memberStatus', safeMemId),
+          (snap) => {
+            if (!snap.exists()) return;
+            const data = snap.data() as Record<string, unknown>;
+            const nextStatus = data.status;
+            if (
+              nextStatus === 'Aktif' ||
+              nextStatus === 'Onaylandı' ||
+              nextStatus === 'Onay Bekliyor'
+            ) {
+              setSession((prev) =>
+                prev && prev.status !== nextStatus ? { ...prev, status: nextStatus } : prev
+              );
+            }
+          },
+          (err) =>
+            handleFirestoreError(err, OperationType.GET, `memberStatus/${safeMemId}`, {
+              rethrow: false,
+            })
+        )
+      );
+    }
+
+    if (session?.authKey) {
+      const authKey = session.authKey;
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'memberAuth', authKey),
+          (snap) => {
+            if (!snap.exists()) return;
+            const data = snap.data() as Record<string, unknown>;
+            if (Array.isArray(data.readAnnouncementIds)) {
+              const ids = data.readAnnouncementIds.map(String);
+              setReadAnnouncementIds((prev) => {
+                if (prev.length === ids.length && prev.every((v, i) => v === ids[i])) return prev;
+                return ids;
+              });
+            }
+          },
+          (err) =>
+            handleFirestoreError(err, OperationType.GET, `memberAuth/${authKey}`, {
+              rethrow: false,
+            })
+        )
+      );
+
+      if (!isFirebaseAdmin) {
+        unsubs.push(
+          onSnapshot(
+            collection(db, 'memberAuth', authKey, 'orders'),
+            (snap) => {
+              if (!snap.empty) {
+                setOrders(snap.docs.map((d) => d.data() as OrderRecord));
+              }
+            },
+            (err) =>
+              handleFirestoreError(err, OperationType.LIST, `memberAuth/${authKey}/orders`, {
+                rethrow: false,
+              })
+          )
+        );
+      }
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [session?.memberId, session?.authKey, isFirebaseAdmin]);
 
   useEffect(() => {
     try {
@@ -798,6 +964,7 @@ export default function App() {
     (member: Omit<BoardMember, 'id'>) => {
       const entry: BoardMember = { ...member, id: `bm-${Date.now()}` };
       setBoardMembers((prev) => [...prev, entry]);
+      void savePublicCatalogDoc('boardMembers', entry.id!, entry as unknown as Record<string, unknown>);
       showToast(`${member.name} yönetim kuruluna eklendi.`);
     },
     [showToast]
@@ -809,6 +976,9 @@ export default function App() {
       setBoardMembers((prev) =>
         prev.map((b) => ((b.id || b.name) === key ? { ...b, ...updated } : b))
       );
+      if (updated.id) {
+        void savePublicCatalogDoc('boardMembers', updated.id, updated as unknown as Record<string, unknown>);
+      }
       showToast(`${updated.name} yönetici bilgileri güncellendi.`);
     },
     [showToast]
@@ -816,15 +986,20 @@ export default function App() {
 
   const handleDeleteBoardMember = useCallback(
     (idOrName: string) => {
+      const target = boardMembers.find((b) => (b.id || b.name) === idOrName);
       setBoardMembers((prev) => prev.filter((b) => (b.id || b.name) !== idOrName));
+      if (target?.id || idOrName.startsWith('bm-')) {
+        void deleteCollectionDoc('boardMembers', target?.id || idOrName);
+      }
       showToast('Yönetici kaydı silindi.');
     },
-    [showToast]
+    [boardMembers, showToast]
   );
 
   const handleUpdateBankTransferInfo = useCallback(
     (next: BankTransferConfig) => {
       setBankTransferInfo(next);
+      void saveAppSettingDoc('bankTransferInfo', next as unknown as Record<string, unknown>);
       showToast('Havale / EFT banka hesap bilgileri güncellendi.');
     },
     [showToast]
@@ -865,6 +1040,7 @@ export default function App() {
         status: 'İnceleniyor',
       };
       setReports((prev) => [record, ...prev]);
+      void saveCollectionDoc('reports', record.id, record as unknown as Record<string, unknown>);
       showToast('Şikayetiniz yönetici incelemesine iletildi.');
     },
     [session, showToast]
@@ -872,17 +1048,22 @@ export default function App() {
 
   const handleResolveReport = useCallback(
     (reportId: string) => {
+      const target = reports.find((r) => r.id === reportId);
       setReports((prev) =>
         prev.map((r) => (r.id === reportId ? { ...r, status: 'Çözüldü' } : r))
       );
+      if (target) {
+        void saveCollectionDoc('reports', reportId, { ...target, status: 'Çözüldü' });
+      }
       showToast('Şikayet kaydı çözüldü olarak işaretlendi.');
     },
-    [showToast]
+    [reports, showToast]
   );
 
   const handleDeleteReport = useCallback(
     (reportId: string) => {
       setReports((prev) => prev.filter((r) => r.id !== reportId));
+      void deleteCollectionDoc('reports', reportId);
       showToast('Şikayet kaydı kaldırıldı.');
     },
     [showToast]
@@ -891,6 +1072,7 @@ export default function App() {
   const handleUpdateYouTubeConfig = useCallback(
     (next: YouTubeConfig) => {
       setYoutubeConfig(next);
+      void saveAppSettingDoc('youtubeConfig', next as unknown as Record<string, unknown>);
       try {
         window.localStorage.setItem('sihli-youtube-config-v2', JSON.stringify(next));
       } catch {
@@ -912,6 +1094,7 @@ export default function App() {
         id: `prod-${Date.now()}`,
       };
       setProducts((prev) => [entry, ...prev]);
+      void savePublicCatalogDoc('products', entry.id, entry as unknown as Record<string, unknown>);
       showToast(`${product.name} Store’a eklendi.`);
     },
     [showToast]
@@ -920,6 +1103,7 @@ export default function App() {
   const handleUpdateProduct = useCallback(
     (updated: StoreProduct) => {
       setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      void savePublicCatalogDoc('products', updated.id, updated as unknown as Record<string, unknown>);
       setCart((prev) =>
         prev.map((item) => {
           if (item.product.id !== updated.id) return item;
@@ -941,6 +1125,7 @@ export default function App() {
     (productId: string) => {
       setProducts((prev) => prev.filter((p) => p.id !== productId));
       setCart((prev) => prev.filter((c) => c.product.id !== productId));
+      void deleteCollectionDoc('products', productId);
       showToast('Ürün Store’dan kaldırıldı.');
     },
     [showToast]
@@ -948,12 +1133,19 @@ export default function App() {
 
   const handleToggleProductStock = useCallback(
     (productId: string) => {
+      const target = products.find((p) => p.id === productId);
       setProducts((prev) =>
         prev.map((p) => (p.id === productId ? { ...p, inStock: !p.inStock } : p))
       );
+      if (target) {
+        void savePublicCatalogDoc('products', productId, {
+          ...(target as unknown as Record<string, unknown>),
+          inStock: !target.inStock,
+        });
+      }
       showToast('Ürün stok durumu güncellendi.');
     },
-    [showToast]
+    [products, showToast]
   );
 
   const handleUpdatePrayerLocation = useCallback(
@@ -1052,6 +1244,7 @@ export default function App() {
         date: '30 Kasım 2026',
       };
       setOrders((prev) => [newOrder, ...prev]);
+      void saveOrderWithMirror(newOrder, session.authKey);
       setNotifications((prev) => [
         {
           id: `not-${Date.now()}`,
@@ -1085,51 +1278,71 @@ export default function App() {
     showToast('Sepet iptal edildi.');
   }, [showToast]);
 
-  const handleToggleLike = useCallback((postId: string) => {
-    setPosts((prev) =>
-      prev.map((post) =>
-        post.id === postId
-          ? {
-              ...post,
-              likedByMe: !post.likedByMe,
-              likes: post.likedByMe ? post.likes - 1 : post.likes + 1,
-            }
-          : post
-      )
-    );
-  }, []);
-
-  const handleAddComment = useCallback(
-    (postId: string, text: string) => {
-      const author = session?.fullName || 'Üye';
+  const handleToggleLike = useCallback(
+    (postId: string) => {
+      const target = posts.find((p) => p.id === postId);
+      const nextLikes = target
+        ? target.likedByMe
+          ? Math.max(0, target.likes - 1)
+          : target.likes + 1
+        : undefined;
       setPosts((prev) =>
         prev.map((post) =>
           post.id === postId
             ? {
                 ...post,
-                comments: [
-                  ...post.comments,
-                  {
-                    id: `c-${Date.now()}`,
-                    authorName: author,
-                    text,
-                    timeAgo: 'Şimdi',
-                    isOwn: true,
-                  },
-                ],
+                likedByMe: !post.likedByMe,
+                likes: post.likedByMe ? Math.max(0, post.likes - 1) : post.likes + 1,
               }
             : post
         )
       );
+      if (typeof nextLikes === 'number') {
+        void updatePostLikesInFirestore(postId, nextLikes);
+      }
+    },
+    [posts]
+  );
+
+  const handleAddComment = useCallback(
+    (postId: string, text: string) => {
+      const author = session?.fullName || 'Üye';
+      const newComment = {
+        id: `c-${Date.now()}`,
+        authorName: author,
+        text,
+        timeAgo: 'Şimdi',
+        isOwn: true,
+      };
+      const target = posts.find((p) => p.id === postId);
+      setPosts((prev) =>
+        prev.map((post) =>
+          post.id === postId
+            ? {
+                ...post,
+                comments: [...post.comments, newComment],
+              }
+            : post
+        )
+      );
+      if (target) {
+        void updatePostCommentsInFirestore(postId, [...target.comments, newComment]);
+      }
       showToast('Yorumunuz eklendi.');
     },
-    [session, showToast]
+    [posts, session, showToast]
   );
 
   const handleEditComment = useCallback(
     (postId: string, commentId: string, newText: string) => {
       const trimmed = newText.trim();
       if (!trimmed) return;
+      const target = posts.find((p) => p.id === postId);
+      const nextComments = target
+        ? target.comments.map((c) =>
+            c.id === commentId ? { ...c, text: trimmed, edited: true } : c
+          )
+        : null;
       setPosts((prev) =>
         prev.map((post) =>
           post.id === postId
@@ -1142,13 +1355,18 @@ export default function App() {
             : post
         )
       );
+      if (nextComments) {
+        void updatePostCommentsInFirestore(postId, nextComments);
+      }
       showToast('Yorum güncellendi.');
     },
-    [showToast]
+    [posts, showToast]
   );
 
   const handleDeleteComment = useCallback(
     (postId: string, commentId: string) => {
+      const target = posts.find((p) => p.id === postId);
+      const nextComments = target ? target.comments.filter((c) => c.id !== commentId) : null;
       setPosts((prev) =>
         prev.map((post) =>
           post.id === postId
@@ -1159,14 +1377,18 @@ export default function App() {
             : post
         )
       );
+      if (nextComments) {
+        void updatePostCommentsInFirestore(postId, nextComments);
+      }
       showToast('Yorum silindi.');
     },
-    [showToast]
+    [posts, showToast]
   );
 
   const handleDeletePost = useCallback(
     (postId: string) => {
       setPosts((prev) => prev.filter((p) => p.id !== postId));
+      void deleteCollectionDoc('posts', postId);
       showToast('Paylaşım silindi.');
     },
     [showToast]
@@ -1191,6 +1413,7 @@ export default function App() {
         approvalStatus: isAdminUser ? 'approved' : 'pending',
       };
       setPosts((prev) => [newPost, ...prev]);
+      void saveCollectionDoc('posts', newPost.id, newPost as unknown as Record<string, unknown>);
       handleNavigate('services', 'community');
       showToast(
         isAdminUser
@@ -1203,22 +1426,36 @@ export default function App() {
 
   const handleApprovePost = useCallback(
     (postId: string) => {
+      const target = posts.find((p) => p.id === postId);
       setPosts((prev) =>
         prev.map((p) => (p.id === postId ? { ...p, approvalStatus: 'approved' } : p))
       );
+      if (target) {
+        void saveCollectionDoc('posts', postId, {
+          ...(target as unknown as Record<string, unknown>),
+          approvalStatus: 'approved',
+        });
+      }
       showToast('Paylaşım onaylandı ve topluluk akışında yayınlandı.');
     },
-    [showToast]
+    [posts, showToast]
   );
 
   const handleRejectPost = useCallback(
     (postId: string) => {
+      const target = posts.find((p) => p.id === postId);
       setPosts((prev) =>
         prev.map((p) => (p.id === postId ? { ...p, approvalStatus: 'rejected' } : p))
       );
+      if (target) {
+        void saveCollectionDoc('posts', postId, {
+          ...(target as unknown as Record<string, unknown>),
+          approvalStatus: 'rejected',
+        });
+      }
       showToast('Paylaşım yayından kaldırıldı / reddedildi.');
     },
-    [showToast]
+    [posts, showToast]
   );
 
   const handleSubmitWeddingRequest = useCallback(
@@ -1249,6 +1486,11 @@ export default function App() {
         createdTimestamp: Date.now(),
       };
       setAnnouncements((prev) => sortAnnouncementsNewestFirst([newWedding, ...prev]));
+      void saveCollectionDoc(
+        'announcements',
+        newWedding.id,
+        newWedding as unknown as Record<string, unknown>
+      );
       showToast('Düğün tarihi yönetici onayına gönderildi.');
     },
     [session, showToast]
@@ -1271,7 +1513,7 @@ export default function App() {
         companyName: payload.companyName,
         summary: `${payload.employmentType} · ${payload.location}`,
         description: payload.description,
-        dateLabel: '30 Kasım 2026',
+        dateLabel: formatTurkishTimestamp(new Date()),
         location: payload.location,
         mapQuery: payload.location,
         employmentType: payload.employmentType,
@@ -1284,15 +1526,29 @@ export default function App() {
         createdTimestamp: Date.now(),
       };
       setAnnouncements((prev) => sortAnnouncementsNewestFirst([newJob, ...prev]));
+      void saveCollectionDoc(
+        'announcements',
+        newJob.id,
+        newJob as unknown as Record<string, unknown>
+      );
       showToast('İş ilanı yönetici onayına gönderildi.');
     },
     [session, showToast]
   );
 
-  const handleSelectAnnouncement = useCallback((item: AnnouncementItem) => {
-    setSelectedAnnouncement(item);
-    setReadAnnouncementIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
-  }, []);
+  const handleSelectAnnouncement = useCallback(
+    (item: AnnouncementItem) => {
+      setSelectedAnnouncement(item);
+      if (!readAnnouncementIds.includes(item.id)) {
+        const nextIds = [...readAnnouncementIds, item.id];
+        setReadAnnouncementIds(nextIds);
+        if (session?.authKey) {
+          void syncMemberReadAnnouncements(session.authKey, nextIds);
+        }
+      }
+    },
+    [readAnnouncementIds, session?.authKey]
+  );
 
   const handleSubmitVolunteer = useCallback(
     (payload: { skillArea: string; note: string }) => {
@@ -1307,6 +1563,10 @@ export default function App() {
         dateLabel: formatTurkishTimestamp(new Date()),
       };
       setVolunteers((prev) => [newVol, ...prev]);
+      void saveCollectionDoc('volunteers', newVol.id, {
+        ...(newVol as unknown as Record<string, unknown>),
+        ...(session?.authKey ? { ownerAuthKey: session.authKey } : {}),
+      });
       showToast('Gönüllülük başvurunuz alındı ve ekranınıza eklendi.');
     },
     [session, showToast]
@@ -1320,7 +1580,9 @@ export default function App() {
         showToast('Bu gönüllülük alanı zaten listede mevcut.');
         return;
       }
-      setVolunteerAreas((prev) => [...prev, cleaned]);
+      const nextAreas = [...volunteerAreas, cleaned];
+      setVolunteerAreas(nextAreas);
+      void saveAppSettingDoc('volunteerAreas', { areas: nextAreas });
       showToast(`"${cleaned}" gönüllülük alanı eklendi.`);
     },
     [showToast, volunteerAreas]
@@ -1330,13 +1592,15 @@ export default function App() {
     (oldArea: string, nextArea: string) => {
       const cleaned = nextArea.trim();
       if (!cleaned) return;
-      setVolunteerAreas((prev) => prev.map((a) => (a === oldArea ? cleaned : a)));
+      const nextAreas = volunteerAreas.map((a) => (a === oldArea ? cleaned : a));
+      setVolunteerAreas(nextAreas);
+      void saveAppSettingDoc('volunteerAreas', { areas: nextAreas });
       setVolunteers((prev) =>
         prev.map((v) => (v.skillArea === oldArea ? { ...v, skillArea: cleaned } : v))
       );
       showToast(`"${cleaned}" olarak güncellendi.`);
     },
-    [showToast]
+    [showToast, volunteerAreas]
   );
 
   const handleDeleteVolunteerArea = useCallback(
@@ -1345,10 +1609,12 @@ export default function App() {
         showToast('En az bir gönüllülük alanı aktif kalmalıdır.');
         return;
       }
-      setVolunteerAreas((prev) => prev.filter((a) => a !== area));
+      const nextAreas = volunteerAreas.filter((a) => a !== area);
+      setVolunteerAreas(nextAreas);
+      void saveAppSettingDoc('volunteerAreas', { areas: nextAreas });
       showToast(`"${area}" gönüllülük alanı kaldırıldı.`);
     },
-    [showToast, volunteerAreas.length]
+    [showToast, volunteerAreas]
   );
 
   const handleSubmitEventApplication = useCallback(
@@ -1366,6 +1632,10 @@ export default function App() {
         submittedAt: 'Şimdi',
       };
       setEventApplications((prev) => [newApp, ...prev]);
+      void saveCollectionDoc('eventApplications', newApp.id, {
+        ...(newApp as unknown as Record<string, unknown>),
+        ...(session.authKey ? { ownerAuthKey: session.authKey } : {}),
+      });
       showToast('Etkinlik başvuru sorularınız yönetici onayına gönderildi.');
     },
     [announcements, session, showToast]
@@ -1391,29 +1661,33 @@ export default function App() {
       setEventApplications((prev) =>
         prev.map((a) => (a.id === appId ? { ...a, status: decision } : a))
       );
+      void saveCollectionDoc('eventApplications', appId, {
+        ...(target as unknown as Record<string, unknown>),
+        status: decision,
+      });
 
       if (decision === 'pending') {
         showToast(`${target.applicantName} başvurusu tekrar incelemeye alındı.`);
         return;
       }
 
-      setNotifications((prev) => [
-        {
-          id: `not-${Date.now()}`,
-          title:
-            decision === 'approved'
-              ? 'Etkinlik Başvurunuz Kabul Edildi'
-              : 'Etkinlik Başvurunuz Reddedildi',
-          detail: `${target.eventTitle} başvurunuz yönetici tarafından ${
-            decision === 'approved' ? 'onaylandı' : 'reddedildi'
-          }.`,
-          timeLabel: 'Şimdi',
-          read: false,
-          targetTab: 'profile',
-          recipientPhone: target.applicantPhone,
-        },
-        ...prev,
-      ]);
+      const notif: AppNotification = {
+        id: `not-${Date.now()}`,
+        title:
+          decision === 'approved'
+            ? 'Etkinlik Başvurunuz Kabul Edildi'
+            : 'Etkinlik Başvurunuz Reddedildi',
+        detail: `${target.eventTitle} başvurunuz yönetici tarafından ${
+          decision === 'approved' ? 'onaylandı' : 'reddedildi'
+        }.`,
+        timeLabel: 'Şimdi',
+        read: false,
+        targetTab: 'profile',
+        recipientPhone: target.applicantPhone,
+        isBroadcast: false,
+      };
+      setNotifications((prev) => [notif, ...prev]);
+      void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
 
       showToast(
         decision === 'approved'
@@ -1426,16 +1700,23 @@ export default function App() {
 
   const handleDecideVolunteer = useCallback(
     (volId: string, status: 'Onaylandı' | 'Reddedildi' | 'Bekliyor') => {
+      const target = volunteers.find((v) => v.id === volId);
       setVolunteers((prev) =>
         prev.map((v) => (v.id === volId ? { ...v, status } : v))
       );
+      if (target) {
+        void saveCollectionDoc('volunteers', volId, {
+          ...(target as unknown as Record<string, unknown>),
+          status,
+        });
+      }
       showToast(
         status === 'Bekliyor'
           ? 'Gönüllü başvurusu beklemeye geri alındı.'
           : `Gönüllü başvurusu ${status.toLowerCase()}.`
       );
     },
-    [showToast]
+    [volunteers, showToast]
   );
 
   const handleSubmitJobApplication = useCallback(
@@ -1455,9 +1736,13 @@ export default function App() {
         applicantPhone: payload.applicantPhone,
         note: payload.note,
         status: 'Değerlendiriliyor',
-        dateLabel: '30 Kasım 2026',
+        dateLabel: formatTurkishTimestamp(new Date()),
       };
       setJobApplications((prev) => [entry, ...prev]);
+      void saveCollectionDoc('jobApplications', entry.id, {
+        ...(entry as unknown as Record<string, unknown>),
+        ...(session?.authKey ? { ownerAuthKey: session.authKey } : {}),
+      });
       showToast('İş ilanı başvurunuz yönetime ve firmaya iletildi.');
     },
     [session, showToast]
@@ -1465,16 +1750,23 @@ export default function App() {
 
   const handleDecideJobApplication = useCallback(
     (appId: string, status: 'Onaylandı' | 'Reddedildi' | 'Değerlendiriliyor') => {
+      const target = jobApplications.find((j) => j.id === appId);
       setJobApplications((prev) =>
         prev.map((j) => (j.id === appId ? { ...j, status } : j))
       );
+      if (target) {
+        void saveCollectionDoc('jobApplications', appId, {
+          ...(target as unknown as Record<string, unknown>),
+          status,
+        });
+      }
       showToast(
         status === 'Değerlendiriliyor'
           ? 'İlan başvurusu değerlendirmeye geri alındı.'
           : `İlan başvurusu ${status.toLowerCase()}.`
       );
     },
-    [showToast]
+    [jobApplications, showToast]
   );
 
   const handleSubmitContactMessage = useCallback(
@@ -1491,32 +1783,50 @@ export default function App() {
         subject: payload.subject,
         message: payload.message,
         status: 'Yeni',
-        dateLabel: '30 Kasım 2026',
+        dateLabel: formatTurkishTimestamp(new Date()),
       };
       setContactMessages((prev) => [entry, ...prev]);
+      void saveCollectionDoc('contactMessages', entry.id, {
+        ...(entry as unknown as Record<string, unknown>),
+        ...(session?.authKey ? { ownerAuthKey: session.authKey } : {}),
+      });
       showToast('İletişim mesajınız yönetim kuruluna iletildi.');
     },
-    [showToast]
+    [session?.authKey, showToast]
   );
 
   const handleMarkContactReplied = useCallback(
     (msgId: string) => {
+      const target = contactMessages.find((c) => c.id === msgId);
       setContactMessages((prev) =>
         prev.map((c) => (c.id === msgId ? { ...c, status: 'Yanıtlandı' } : c))
       );
+      if (target) {
+        void saveCollectionDoc('contactMessages', msgId, {
+          ...(target as unknown as Record<string, unknown>),
+          status: 'Yanıtlandı',
+        });
+      }
       showToast('İletişim mesajı yanıtlandı olarak işaretlendi.');
     },
-    [showToast]
+    [contactMessages, showToast]
   );
 
   const handleRevertContactReplied = useCallback(
     (msgId: string) => {
+      const target = contactMessages.find((c) => c.id === msgId);
       setContactMessages((prev) =>
         prev.map((c) => (c.id === msgId ? { ...c, status: 'Yeni' } : c))
       );
+      if (target) {
+        void saveCollectionDoc('contactMessages', msgId, {
+          ...(target as unknown as Record<string, unknown>),
+          status: 'Yeni',
+        });
+      }
       showToast('İletişim mesajı durumu Yeni olarak geri alındı.');
     },
-    [showToast]
+    [contactMessages, showToast]
   );
 
   const handleSubmitAidRequest = useCallback(
@@ -1534,9 +1844,13 @@ export default function App() {
         title: payload.title,
         detail: payload.detail,
         status: 'İnceleniyor',
-        dateLabel: '30 Kasım 2026',
+        dateLabel: formatTurkishTimestamp(new Date()),
       };
       setAidRequests((prev) => [entry, ...prev]);
+      void saveCollectionDoc('aidRequests', entry.id, {
+        ...(entry as unknown as Record<string, unknown>),
+        ...(session?.authKey ? { ownerAuthKey: session.authKey } : {}),
+      });
       showToast('Yardım talebiniz gizlilikle yönetime iletildi.');
     },
     [session, showToast]
@@ -1547,12 +1861,19 @@ export default function App() {
       reqId: string,
       status: 'Onaylandı' | 'Tamamlandı' | 'Reddedildi' | 'İnceleniyor'
     ) => {
+      const target = aidRequests.find((a) => a.id === reqId);
       setAidRequests((prev) =>
         prev.map((a) => (a.id === reqId ? { ...a, status } : a))
       );
+      if (target) {
+        void saveCollectionDoc('aidRequests', reqId, {
+          ...(target as unknown as Record<string, unknown>),
+          status,
+        });
+      }
       showToast(`Yardım talebi durumu: ${status}`);
     },
-    [showToast]
+    [aidRequests, showToast]
   );
 
   const buildReplyEntry = useCallback(
@@ -1575,30 +1896,39 @@ export default function App() {
       if (!cleaned) return;
       const entry = buildReplyEntry(cleaned);
       const target = contactMessages.find((c) => c.id === msgId);
+      const nextStatus = entry.senderRole === 'admin' ? 'Yanıtlandı' : target?.status || 'Yeni';
+      const nextReplies = [...(target?.replies || []), entry];
       setContactMessages((prev) =>
         prev.map((c) =>
           c.id === msgId
             ? {
                 ...c,
-                status: entry.senderRole === 'admin' ? 'Yanıtlandı' : c.status,
-                replies: [...(c.replies || []), entry],
+                status: nextStatus,
+                replies: nextReplies,
               }
             : c
         )
       );
+      if (target && isFirebaseAdmin) {
+        void saveCollectionDoc('contactMessages', msgId, {
+          ...(target as unknown as Record<string, unknown>),
+          status: nextStatus,
+          replies: nextReplies,
+        });
+      }
       if (entry.senderRole === 'admin' && target) {
-        setNotifications((prev) => [
-          {
-            id: `not-cnt-${Date.now()}`,
-            title: `İletişim Mesajınıza Yanıt Var: ${target.subject}`,
-            detail: cleaned,
-            timeLabel: 'Şimdi',
-            read: false,
-            targetTab: 'services',
-            recipientPhone: target.senderPhone,
-          },
-          ...prev,
-        ]);
+        const notif: AppNotification = {
+          id: `not-cnt-${Date.now()}`,
+          title: `İletişim Mesajınıza Yanıt Var: ${target.subject}`,
+          detail: cleaned,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'services',
+          recipientPhone: target.senderPhone,
+          isBroadcast: false,
+        };
+        setNotifications((prev) => [notif, ...prev]);
+        void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       }
       showToast(
         entry.senderRole === 'admin'
@@ -1606,7 +1936,7 @@ export default function App() {
           : 'Yanıtınız yönetime iletildi.'
       );
     },
-    [buildReplyEntry, contactMessages, showToast]
+    [buildReplyEntry, contactMessages, isFirebaseAdmin, showToast]
   );
 
   const handleReplyAidRequest = useCallback(
@@ -1615,24 +1945,29 @@ export default function App() {
       if (!cleaned) return;
       const entry = buildReplyEntry(cleaned);
       const target = aidRequests.find((r) => r.id === reqId);
+      const nextReplies = [...(target?.replies || []), entry];
       setAidRequests((prev) =>
-        prev.map((r) =>
-          r.id === reqId ? { ...r, replies: [...(r.replies || []), entry] } : r
-        )
+        prev.map((r) => (r.id === reqId ? { ...r, replies: nextReplies } : r))
       );
+      if (target && isFirebaseAdmin) {
+        void saveCollectionDoc('aidRequests', reqId, {
+          ...(target as unknown as Record<string, unknown>),
+          replies: nextReplies,
+        });
+      }
       if (entry.senderRole === 'admin' && target) {
-        setNotifications((prev) => [
-          {
-            id: `not-aid-${Date.now()}`,
-            title: `Yardım Talebinize Yanıt: ${target.title}`,
-            detail: cleaned,
-            timeLabel: 'Şimdi',
-            read: false,
-            targetTab: 'services',
-            recipientPhone: target.applicantPhone,
-          },
-          ...prev,
-        ]);
+        const notif: AppNotification = {
+          id: `not-aid-${Date.now()}`,
+          title: `Yardım Talebinize Yanıt: ${target.title}`,
+          detail: cleaned,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'services',
+          recipientPhone: target.applicantPhone,
+          isBroadcast: false,
+        };
+        setNotifications((prev) => [notif, ...prev]);
+        void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       }
       showToast(
         entry.senderRole === 'admin'
@@ -1640,7 +1975,7 @@ export default function App() {
           : 'Yanıtınız yönetime iletildi.'
       );
     },
-    [aidRequests, buildReplyEntry, showToast]
+    [aidRequests, buildReplyEntry, isFirebaseAdmin, showToast]
   );
 
   const handleReplyVolunteer = useCallback(
@@ -1649,24 +1984,29 @@ export default function App() {
       if (!cleaned) return;
       const entry = buildReplyEntry(cleaned);
       const target = volunteers.find((v) => v.id === volId);
+      const nextReplies = [...(target?.replies || []), entry];
       setVolunteers((prev) =>
-        prev.map((v) =>
-          v.id === volId ? { ...v, replies: [...(v.replies || []), entry] } : v
-        )
+        prev.map((v) => (v.id === volId ? { ...v, replies: nextReplies } : v))
       );
+      if (target && isFirebaseAdmin) {
+        void saveCollectionDoc('volunteers', volId, {
+          ...(target as unknown as Record<string, unknown>),
+          replies: nextReplies,
+        });
+      }
       if (entry.senderRole === 'admin' && target) {
-        setNotifications((prev) => [
-          {
-            id: `not-vol-${Date.now()}`,
-            title: `Gönüllülük Başvurunuza Yanıt: ${target.skillArea}`,
-            detail: cleaned,
-            timeLabel: 'Şimdi',
-            read: false,
-            targetTab: 'services',
-            recipientPhone: target.phone,
-          },
-          ...prev,
-        ]);
+        const notif: AppNotification = {
+          id: `not-vol-${Date.now()}`,
+          title: `Gönüllülük Başvurunuza Yanıt: ${target.skillArea}`,
+          detail: cleaned,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'services',
+          recipientPhone: target.phone,
+          isBroadcast: false,
+        };
+        setNotifications((prev) => [notif, ...prev]);
+        void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       }
       showToast(
         entry.senderRole === 'admin'
@@ -1674,7 +2014,7 @@ export default function App() {
           : 'Yanıtınız yönetime iletildi.'
       );
     },
-    [buildReplyEntry, showToast, volunteers]
+    [buildReplyEntry, isFirebaseAdmin, showToast, volunteers]
   );
 
   const handleReplyJobApplication = useCallback(
@@ -1683,24 +2023,29 @@ export default function App() {
       if (!cleaned) return;
       const entry = buildReplyEntry(cleaned);
       const target = jobApplications.find((j) => j.id === appId);
+      const nextReplies = [...(target?.replies || []), entry];
       setJobApplications((prev) =>
-        prev.map((j) =>
-          j.id === appId ? { ...j, replies: [...(j.replies || []), entry] } : j
-        )
+        prev.map((j) => (j.id === appId ? { ...j, replies: nextReplies } : j))
       );
+      if (target && isFirebaseAdmin) {
+        void saveCollectionDoc('jobApplications', appId, {
+          ...(target as unknown as Record<string, unknown>),
+          replies: nextReplies,
+        });
+      }
       if (entry.senderRole === 'admin' && target) {
-        setNotifications((prev) => [
-          {
-            id: `not-japp-${Date.now()}`,
-            title: `İş Başvurunuza Yanıt: ${target.jobTitle}`,
-            detail: cleaned,
-            timeLabel: 'Şimdi',
-            read: false,
-            targetTab: 'services',
-            recipientPhone: target.applicantPhone,
-          },
-          ...prev,
-        ]);
+        const notif: AppNotification = {
+          id: `not-japp-${Date.now()}`,
+          title: `İş Başvurunuza Yanıt: ${target.jobTitle}`,
+          detail: cleaned,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'services',
+          recipientPhone: target.applicantPhone,
+          isBroadcast: false,
+        };
+        setNotifications((prev) => [notif, ...prev]);
+        void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       }
       showToast(
         entry.senderRole === 'admin'
@@ -1708,7 +2053,7 @@ export default function App() {
           : 'Yanıtınız yönetime iletildi.'
       );
     },
-    [buildReplyEntry, jobApplications, showToast]
+    [buildReplyEntry, isFirebaseAdmin, jobApplications, showToast]
   );
 
   const handleReplyAnnouncement = useCallback(
@@ -1717,11 +2062,11 @@ export default function App() {
       if (!cleaned) return;
       const entry = buildReplyEntry(cleaned);
       const target = announcements.find((a) => a.id === annId);
+      const nextReplies = [...(target?.replies || []), entry];
       setAnnouncements((prev) =>
-        prev.map((a) =>
-          a.id === annId ? { ...a, replies: [...(a.replies || []), entry] } : a
-        )
+        prev.map((a) => (a.id === annId ? { ...a, replies: nextReplies } : a))
       );
+      void updateAnnouncementRepliesInFirestore(annId, nextReplies);
       if (entry.senderRole === 'admin' && target) {
         const matchedMember = target.submittedBy
           ? members.find(
@@ -1729,19 +2074,19 @@ export default function App() {
             )
           : undefined;
         if (target.contactPhone || matchedMember) {
-          setNotifications((prev) => [
-            {
-              id: `not-ann-${Date.now()}`,
-              title: `Talebinize Yönetim Yanıtı: ${target.title}`,
-              detail: cleaned,
-              timeLabel: 'Şimdi',
-              read: false,
-              targetTab: 'services',
-              recipientPhone: target.contactPhone || matchedMember?.phone,
-              recipientMemberId: matchedMember?.id,
-            },
-            ...prev,
-          ]);
+          const notif: AppNotification = {
+            id: `not-ann-${Date.now()}`,
+            title: `Talebinize Yönetim Yanıtı: ${target.title}`,
+            detail: cleaned,
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab: 'services',
+            recipientPhone: target.contactPhone || matchedMember?.phone,
+            recipientMemberId: matchedMember?.id,
+            isBroadcast: false,
+          };
+          setNotifications((prev) => [notif, ...prev]);
+          void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
         }
       }
       showToast(
@@ -1756,6 +2101,7 @@ export default function App() {
   const handleUpdateSocialMedia = useCallback(
     (next: SocialMediaConfig) => {
       setSocialMedia(next);
+      void saveAppSettingDoc('socialMedia', next as unknown as Record<string, unknown>);
       try {
         window.localStorage.setItem('sihli-social-media-v1', JSON.stringify(next));
       } catch {
@@ -1772,10 +2118,11 @@ export default function App() {
       const entry: GalleryPhoto = {
         ...photo,
         id: `gal-${Date.now()}`,
-        dateLabel: '30 Kasım 2026',
+        dateLabel: formatTurkishTimestamp(new Date()),
         approvalStatus: photo.approvalStatus || (isAdminUser ? 'approved' : 'pending'),
       };
       setGalleryPhotos((prev) => [entry, ...prev]);
+      void saveCollectionDoc('galleryPhotos', entry.id, entry as unknown as Record<string, unknown>);
       showToast(
         entry.approvalStatus === 'approved'
           ? 'Fotoğraf köy galerisine eklendi.'
@@ -1787,27 +2134,42 @@ export default function App() {
 
   const handleApproveGalleryPhoto = useCallback(
     (id: string) => {
+      const target = galleryPhotos.find((g) => g.id === id);
       setGalleryPhotos((prev) =>
         prev.map((g) => (g.id === id ? { ...g, approvalStatus: 'approved' } : g))
       );
+      if (target) {
+        void saveCollectionDoc('galleryPhotos', id, {
+          ...(target as unknown as Record<string, unknown>),
+          approvalStatus: 'approved',
+        });
+      }
       showToast('Fotoğraf onaylandı ve köy galerisinde yayınlandı.');
     },
-    [showToast]
+    [galleryPhotos, showToast]
   );
 
   const handleRejectGalleryPhoto = useCallback(
     (id: string) => {
+      const target = galleryPhotos.find((g) => g.id === id);
       setGalleryPhotos((prev) =>
         prev.map((g) => (g.id === id ? { ...g, approvalStatus: 'rejected' } : g))
       );
+      if (target) {
+        void saveCollectionDoc('galleryPhotos', id, {
+          ...(target as unknown as Record<string, unknown>),
+          approvalStatus: 'rejected',
+        });
+      }
       showToast('Galeri fotoğrafı reddedildi.');
     },
-    [showToast]
+    [galleryPhotos, showToast]
   );
 
   const handleUpdateGalleryPhoto = useCallback(
     (updated: GalleryPhoto) => {
       setGalleryPhotos((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+      void saveCollectionDoc('galleryPhotos', updated.id, updated as unknown as Record<string, unknown>);
       showToast(`"${updated.title}" galeri kaydı güncellendi.`);
     },
     [showToast]
@@ -1816,6 +2178,7 @@ export default function App() {
   const handleDeleteGalleryPhoto = useCallback(
     (id: string) => {
       setGalleryPhotos((prev) => prev.filter((g) => g.id !== id));
+      void deleteCollectionDoc('galleryPhotos', id);
       showToast('Fotoğraf galeriden kaldırıldı.');
     },
     [showToast]
@@ -1831,6 +2194,11 @@ export default function App() {
         approvalStatus: status,
       };
       setLugatEntries((prev) => [withId, ...prev]);
+      void saveCollectionDoc(
+        'lugatEntries',
+        withId.id!,
+        withId as unknown as Record<string, unknown>
+      );
       showToast(
         status === 'approved'
           ? `"${entry.word}" sözlüğe eklendi.`
@@ -1842,54 +2210,77 @@ export default function App() {
 
   const handleApproveLugatEntry = useCallback(
     (wordOrId: string) => {
+      const target = lugatEntries.find((item) => (item.id || item.word) === wordOrId);
       setLugatEntries((prev) =>
         prev.map((item) =>
           (item.id || item.word) === wordOrId ? { ...item, approvalStatus: 'approved' } : item
         )
       );
+      if (target) {
+        const docId = target.id || sanitizeFirestoreId(target.word);
+        void saveCollectionDoc('lugatEntries', docId, {
+          ...(target as unknown as Record<string, unknown>),
+          id: docId,
+          approvalStatus: 'approved',
+        });
+      }
       showToast('Sözcük onaylandı ve sözlükte yayınlandı.');
     },
-    [showToast]
+    [lugatEntries, showToast]
   );
 
   const handleRejectLugatEntry = useCallback(
     (wordOrId: string) => {
+      const target = lugatEntries.find((item) => (item.id || item.word) === wordOrId);
       setLugatEntries((prev) =>
         prev.map((item) =>
           (item.id || item.word) === wordOrId ? { ...item, approvalStatus: 'rejected' } : item
         )
       );
+      if (target) {
+        const docId = target.id || sanitizeFirestoreId(target.word);
+        void saveCollectionDoc('lugatEntries', docId, {
+          ...(target as unknown as Record<string, unknown>),
+          id: docId,
+          approvalStatus: 'rejected',
+        });
+      }
       showToast('Sözcük önerisi reddedildi.');
     },
-    [showToast]
+    [lugatEntries, showToast]
   );
 
   const handleUpdateLugatEntry = useCallback(
     (prevWordOrId: string, updated: LugatEntry) => {
+      const existing = lugatEntries.find((item) => (item.id || item.word) === prevWordOrId);
+      const resolvedId = existing?.id || updated.id || `lug-${Date.now()}`;
+      const nextEntry = { ...updated, id: resolvedId };
       setLugatEntries((prev) =>
-        prev.map((item) =>
-          (item.id || item.word) === prevWordOrId
-            ? { ...updated, id: item.id || updated.id || `lug-${Date.now()}` }
-            : item
-        )
+        prev.map((item) => ((item.id || item.word) === prevWordOrId ? nextEntry : item))
       );
+      void saveCollectionDoc('lugatEntries', resolvedId, nextEntry as unknown as Record<string, unknown>);
       showToast(`"${updated.word}" sözlük kaydı güncellendi.`);
     },
-    [showToast]
+    [lugatEntries, showToast]
   );
 
   const handleDeleteLugatEntry = useCallback(
     (wordOrId: string) => {
+      const target = lugatEntries.find((item) => (item.id || item.word) === wordOrId);
       setLugatEntries((prev) => prev.filter((item) => (item.id || item.word) !== wordOrId));
+      if (target?.id) {
+        void deleteCollectionDoc('lugatEntries', target.id);
+      }
       showToast('Sözlük kelimesi silindi.');
     },
-    [showToast]
+    [lugatEntries, showToast]
   );
 
   const handleAddCultureStory = useCallback(
     (story: Omit<CultureStory, 'id'>) => {
       const entry: CultureStory = { ...story, id: `cul-${Date.now()}` };
       setCultureStories((prev) => [entry, ...prev]);
+      void savePublicCatalogDoc('cultureStories', entry.id, entry as unknown as Record<string, unknown>);
       showToast(`"${story.title}" Müzik & Kültür bölümüne eklendi.`);
     },
     [showToast]
@@ -1898,6 +2289,7 @@ export default function App() {
   const handleUpdateCultureStory = useCallback(
     (updated: CultureStory) => {
       setCultureStories((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      void savePublicCatalogDoc('cultureStories', updated.id, updated as unknown as Record<string, unknown>);
       showToast(`"${updated.title}" güncellendi.`);
     },
     [showToast]
@@ -1906,6 +2298,7 @@ export default function App() {
   const handleDeleteCultureStory = useCallback(
     (id: string) => {
       setCultureStories((prev) => prev.filter((c) => c.id !== id));
+      void deleteCollectionDoc('cultureStories', id);
       showToast('Müzik & Kültür kaydı kaldırıldı.');
     },
     [showToast]
@@ -1914,6 +2307,7 @@ export default function App() {
   const handleUpdateAboutConfig = useCallback(
     (next: AboutConfig) => {
       setAboutConfig(next);
+      void saveAppSettingDoc('aboutConfig', next as unknown as Record<string, unknown>);
       showToast('Dernek Hakkında sayfası güncellendi.');
     },
     [showToast]
@@ -1923,6 +2317,7 @@ export default function App() {
     (phone: Omit<ImportantPhone, 'id'>) => {
       const entry: ImportantPhone = { ...phone, id: `phone-${Date.now()}` };
       setImportantPhones((prev) => [entry, ...prev]);
+      void savePublicCatalogDoc('importantPhones', entry.id!, entry as unknown as Record<string, unknown>);
       showToast(`"${phone.unit}" telefon rehberine eklendi.`);
     },
     [showToast]
@@ -1934,6 +2329,13 @@ export default function App() {
       setImportantPhones((prev) =>
         prev.map((row) => ((row.id || row.unit) === targetKey ? { ...row, ...updated } : row))
       );
+      if (updated.id) {
+        void savePublicCatalogDoc(
+          'importantPhones',
+          updated.id,
+          updated as unknown as Record<string, unknown>
+        );
+      }
       showToast(`"${updated.unit}" telefon kaydı güncellendi.`);
     },
     [showToast]
@@ -1941,10 +2343,14 @@ export default function App() {
 
   const handleDeleteImportantPhone = useCallback(
     (idOrUnit: string) => {
+      const target = importantPhones.find((row) => (row.id || row.unit) === idOrUnit);
       setImportantPhones((prev) => prev.filter((row) => (row.id || row.unit) !== idOrUnit));
+      if (target?.id) {
+        void deleteCollectionDoc('importantPhones', target.id);
+      }
       showToast('Telefon kaydı silindi.');
     },
-    [showToast]
+    [importantPhones, showToast]
   );
 
   const handleSubmitRequest = useCallback(
@@ -1957,9 +2363,13 @@ export default function App() {
         title,
         detail,
         status: 'İnceleniyor',
-        dateLabel: '30 Kasım 2026',
+        dateLabel: formatTurkishTimestamp(new Date()),
       };
       setAidRequests((prev) => [entry, ...prev]);
+      void saveCollectionDoc('aidRequests', entry.id, {
+        ...(entry as unknown as Record<string, unknown>),
+        ...(session?.authKey ? { ownerAuthKey: session.authKey } : {}),
+      });
       showToast(`${typeLabel} (${title}) yönetime iletildi.`);
     },
     [session, showToast]
@@ -1978,8 +2388,14 @@ export default function App() {
       targetTab: 'home',
       recipientMemberId: member.id,
       recipientPhone: member.phone,
+      isBroadcast: false,
     };
     setNotifications((prev) => [welcomeNotification, ...prev]);
+    void saveCollectionDoc(
+      'notifications',
+      welcomeNotification.id,
+      welcomeNotification as unknown as Record<string, unknown>
+    );
   }, []);
 
   const handleUpdateMemberStatus = useCallback(
@@ -1990,6 +2406,7 @@ export default function App() {
       setMembers((prev) =>
         prev.map((m) => (m.id === memberId ? { ...m, status: nextStatus } : m))
       );
+      void updateMemberStatusByAdmin(target, nextStatus);
 
       const targetDigits = target.phone.replace(/\D/g, '');
       setSession((prev) => {
@@ -2036,6 +2453,15 @@ export default function App() {
     (annId: string) => {
       const target = announcements.find((a) => a.id === annId);
       const nowMs = Date.now();
+      const updatedTarget = target
+        ? {
+            ...target,
+            approvalStatus: 'approved' as const,
+            published: true,
+            createdAt: 'Şimdi',
+            createdTimestamp: nowMs,
+          }
+        : null;
       setAnnouncements((prev) =>
         sortAnnouncementsNewestFirst(
           prev.map((a) =>
@@ -2051,19 +2477,24 @@ export default function App() {
           )
         )
       );
-      if (target) {
-        const catLabel = getAnnouncementCategoryLabel(target.category);
-        setNotifications((prev) => [
-          {
-            id: `not-${nowMs}`,
-            title: `Yeni ${catLabel}: ${target.title}`,
-            detail: target.summary || target.description,
-            timeLabel: 'Şimdi',
-            read: false,
-            targetTab: 'announcements',
-          },
-          ...prev,
-        ]);
+      if (updatedTarget) {
+        void saveCollectionDoc(
+          'announcements',
+          annId,
+          updatedTarget as unknown as Record<string, unknown>
+        );
+        const catLabel = getAnnouncementCategoryLabel(updatedTarget.category);
+        const notif: AppNotification = {
+          id: `not-${nowMs}`,
+          title: `Yeni ${catLabel}: ${updatedTarget.title}`,
+          detail: updatedTarget.summary || updatedTarget.description,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'announcements',
+          isBroadcast: true,
+        };
+        setNotifications((prev) => [notif, ...prev]);
+        void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       }
       showToast('Onaylandı, yayına alındı ve bildirimlere iletildi.');
     },
@@ -2072,26 +2503,42 @@ export default function App() {
 
   const handleRejectAnnouncement = useCallback(
     (annId: string) => {
+      const target = announcements.find((a) => a.id === annId);
       setAnnouncements((prev) =>
         prev.map((a) =>
           a.id === annId ? { ...a, approvalStatus: 'rejected', published: false } : a
         )
       );
+      if (target) {
+        void saveCollectionDoc('announcements', annId, {
+          ...(target as unknown as Record<string, unknown>),
+          approvalStatus: 'rejected',
+          published: false,
+        });
+      }
       showToast('Talep reddedildi.');
     },
-    [showToast]
+    [announcements, showToast]
   );
 
   const handleRevertAnnouncement = useCallback(
     (annId: string) => {
+      const target = announcements.find((a) => a.id === annId);
       setAnnouncements((prev) =>
         prev.map((a) =>
           a.id === annId ? { ...a, approvalStatus: 'pending', published: false } : a
         )
       );
+      if (target) {
+        void saveCollectionDoc('announcements', annId, {
+          ...(target as unknown as Record<string, unknown>),
+          approvalStatus: 'pending',
+          published: false,
+        });
+      }
       showToast('Talep tekrar onay bekleyenler listesine alındı.');
     },
-    [showToast]
+    [announcements, showToast]
   );
 
   const handleToggleAnnouncementPublish = useCallback(
@@ -2112,19 +2559,26 @@ export default function App() {
           )
         )
       );
+      if (target) {
+        void saveCollectionDoc('announcements', annId, {
+          ...(target as unknown as Record<string, unknown>),
+          published: !target.published,
+          ...(willPublish ? { createdAt: 'Şimdi', createdTimestamp: nowMs } : {}),
+        });
+      }
       if (target && willPublish) {
         const catLabel = getAnnouncementCategoryLabel(target.category);
-        setNotifications((prev) => [
-          {
-            id: `not-${nowMs}`,
-            title: `Yeni ${catLabel}: ${target.title}`,
-            detail: target.summary || target.description,
-            timeLabel: 'Şimdi',
-            read: false,
-            targetTab: 'announcements',
-          },
-          ...prev,
-        ]);
+        const notif: AppNotification = {
+          id: `not-${nowMs}`,
+          title: `Yeni ${catLabel}: ${target.title}`,
+          detail: target.summary || target.description,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'announcements',
+          isBroadcast: true,
+        };
+        setNotifications((prev) => [notif, ...prev]);
+        void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       }
       showToast('Yayın durumu güncellendi.');
     },
@@ -2134,6 +2588,7 @@ export default function App() {
   const handleDeleteAnnouncement = useCallback(
     (annId: string) => {
       setAnnouncements((prev) => prev.filter((a) => a.id !== annId));
+      void deleteCollectionDoc('announcements', annId);
       showToast('Kayıt silindi.');
     },
     [showToast]
@@ -2149,19 +2604,20 @@ export default function App() {
         createdTimestamp: nowMs,
       };
       setAnnouncements((prev) => sortAnnouncementsNewestFirst([newAnn, ...prev]));
+      void saveCollectionDoc('announcements', newAnn.id, newAnn as unknown as Record<string, unknown>);
       if (newAnn.published && newAnn.approvalStatus === 'approved') {
         const catLabel = getAnnouncementCategoryLabel(newAnn.category);
-        setNotifications((prev) => [
-          {
-            id: `not-${nowMs}`,
-            title: `Yeni ${catLabel}: ${newAnn.title}`,
-            detail: newAnn.summary || newAnn.description,
-            timeLabel: 'Şimdi',
-            read: false,
-            targetTab: 'announcements',
-          },
-          ...prev,
-        ]);
+        const notif: AppNotification = {
+          id: `not-${nowMs}`,
+          title: `Yeni ${catLabel}: ${newAnn.title}`,
+          detail: newAnn.summary || newAnn.description,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'announcements',
+          isBroadcast: true,
+        };
+        setNotifications((prev) => [notif, ...prev]);
+        void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       }
       showToast('Yeni duyuru yayınlandı ve bildirimlere eklendi.');
     },
@@ -2171,6 +2627,13 @@ export default function App() {
   const handleApproveOrderPayment = useCallback(
     (orderId: string) => {
       const target = orders.find((o) => o.id === orderId);
+      const updated = target
+        ? {
+            ...target,
+            paymentVerified: true,
+            status: 'Onaylandı & Hazırlanıyor' as const,
+          }
+        : null;
       setOrders((prev) =>
         prev.map((o) =>
           o.id === orderId
@@ -2182,19 +2645,20 @@ export default function App() {
             : o
         )
       );
-      if (target) {
-        setNotifications((prev) => [
-          {
-            id: `not-${Date.now()}`,
-            title: `${orderId} Havale/EFT Ödemesi Onaylandı`,
-            detail: `${target.totalAmount} TL tutarındaki ödemeniz onaylandı. Siparişiniz hazırlanıyor.`,
-            timeLabel: 'Şimdi',
-            read: false,
-            targetTab: 'profile',
-            recipientPhone: target.customerPhone,
-          },
-          ...prev,
-        ]);
+      if (updated) {
+        void updateOrderWithMirror(updated);
+        const notif: AppNotification = {
+          id: `not-${Date.now()}`,
+          title: `${orderId} Havale/EFT Ödemesi Onaylandı`,
+          detail: `${updated.totalAmount} TL tutarındaki ödemeniz onaylandı. Siparişiniz hazırlanıyor.`,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: 'profile',
+          recipientPhone: updated.customerPhone,
+          isBroadcast: false,
+        };
+        setNotifications((prev) => [notif, ...prev]);
+        void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       }
       showToast(`${orderId} Havale/EFT ödemesi onaylandı, sipariş hazırlanıyor.`);
     },
@@ -2217,29 +2681,25 @@ export default function App() {
         nextStatus = 'Teslim Edildi';
       }
 
-      setOrders((prev) =>
-        prev.map((o) =>
-          o.id === orderId
-            ? {
-                ...o,
-                paymentVerified: true,
-                status: nextStatus,
-              }
-            : o
-        )
-      );
-      setNotifications((prev) => [
-        {
-          id: `not-${Date.now()}`,
-          title: `Sipariş Güncellemesi (${orderId})`,
-          detail: `Sipariş durumunuz "${nextStatus}" olarak güncellendi. Teslimat: ${target.deliveryLocation}`,
-          timeLabel: 'Şimdi',
-          read: false,
-          targetTab: 'profile',
-          recipientPhone: target.customerPhone,
-        },
-        ...prev,
-      ]);
+      const updated: OrderRecord = {
+        ...target,
+        paymentVerified: true,
+        status: nextStatus,
+      };
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+      void updateOrderWithMirror(updated);
+      const notif: AppNotification = {
+        id: `not-${Date.now()}`,
+        title: `Sipariş Güncellemesi (${orderId})`,
+        detail: `Sipariş durumunuz "${nextStatus}" olarak güncellendi. Teslimat: ${target.deliveryLocation}`,
+        timeLabel: 'Şimdi',
+        read: false,
+        targetTab: 'profile',
+        recipientPhone: target.customerPhone,
+        isBroadcast: false,
+      };
+      setNotifications((prev) => [notif, ...prev]);
+      void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       showToast(`${orderId} durumu: ${nextStatus}`);
     },
     [orders, showToast]
@@ -2272,26 +2732,26 @@ export default function App() {
 
       if (prevStatus === target.status) return;
 
-      setOrders((prev) =>
-        prev.map((o) =>
-          o.id === orderId
-            ? { ...o, status: prevStatus, paymentVerified: nextVerified }
-            : o
-        )
-      );
+      const updated: OrderRecord = {
+        ...target,
+        status: prevStatus,
+        paymentVerified: nextVerified,
+      };
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+      void updateOrderWithMirror(updated);
 
-      setNotifications((prev) => [
-        {
-          id: `not-${Date.now()}`,
-          title: `Sipariş Durumu Güncellendi (${orderId})`,
-          detail: `${orderId} numaralı siparişin durumu "${prevStatus}" aşamasına geri alındı.`,
-          timeLabel: 'Şimdi',
-          read: false,
-          targetTab: 'profile',
-          recipientPhone: target.customerPhone,
-        },
-        ...prev,
-      ]);
+      const notif: AppNotification = {
+        id: `not-${Date.now()}`,
+        title: `Sipariş Durumu Güncellendi (${orderId})`,
+        detail: `${orderId} numaralı siparişin durumu "${prevStatus}" aşamasına geri alındı.`,
+        timeLabel: 'Şimdi',
+        read: false,
+        targetTab: 'profile',
+        recipientPhone: target.customerPhone,
+        isBroadcast: false,
+      };
+      setNotifications((prev) => [notif, ...prev]);
+      void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       showToast(`${orderId} geri alındı: ${prevStatus}`);
     },
     [orders, showToast]
@@ -2303,18 +2763,21 @@ export default function App() {
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? { ...o, status: 'İptal Edildi' } : o))
       );
-      setNotifications((prev) => [
-        {
-          id: `not-${Date.now()}`,
-          title: `Sipariş İptal Edildi (${orderId})`,
-          detail: `${orderId} numaralı sipariş yönetici tarafından iptal edildi.`,
-          timeLabel: 'Şimdi',
-          read: false,
-          targetTab: 'profile',
-          recipientPhone: target?.customerPhone,
-        },
-        ...prev,
-      ]);
+      if (target) {
+        void updateOrderWithMirror({ ...target, status: 'İptal Edildi' });
+      }
+      const notif: AppNotification = {
+        id: `not-${Date.now()}`,
+        title: `Sipariş İptal Edildi (${orderId})`,
+        detail: `${orderId} numaralı sipariş yönetici tarafından iptal edildi.`,
+        timeLabel: 'Şimdi',
+        read: false,
+        targetTab: 'profile',
+        recipientPhone: target?.customerPhone,
+        isBroadcast: false,
+      };
+      setNotifications((prev) => [notif, ...prev]);
+      void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       showToast(`${orderId} numaralı sipariş iptal edildi.`);
     },
     [orders, showToast]
@@ -2322,12 +2785,17 @@ export default function App() {
 
   const handleSync405Schedule = useCallback(() => {
     setBusSchedules(INITIAL_BUS_SCHEDULES);
+    INITIAL_BUS_SCHEDULES.forEach((row) => {
+      void savePublicCatalogDoc('busSchedules', row.id, row as unknown as Record<string, unknown>);
+    });
     showToast('ABB 405 Akçatur–Tekel–Pozantı sefer saatleri resmi tarife ile güncellendi.');
   }, [showToast]);
 
   const handleAddBusSchedule = useCallback(
     (row: Omit<BusScheduleRow, 'id'>) => {
-      setBusSchedules((prev) => [...prev, { ...row, id: `bus-${Date.now()}` }]);
+      const entry: BusScheduleRow = { ...row, id: `bus-${Date.now()}` };
+      setBusSchedules((prev) => [...prev, entry]);
+      void savePublicCatalogDoc('busSchedules', entry.id, entry as unknown as Record<string, unknown>);
       showToast('Yeni ulaşım seferi eklendi.');
     },
     [showToast]
@@ -2336,6 +2804,7 @@ export default function App() {
   const handleUpdateBusSchedule = useCallback(
     (updated: BusScheduleRow) => {
       setBusSchedules((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      void savePublicCatalogDoc('busSchedules', updated.id, updated as unknown as Record<string, unknown>);
       showToast('Ulaşım saati güncellendi.');
     },
     [showToast]
@@ -2344,6 +2813,7 @@ export default function App() {
   const handleDeleteBusSchedule = useCallback(
     (id: string) => {
       setBusSchedules((prev) => prev.filter((b) => b.id !== id));
+      void deleteCollectionDoc('busSchedules', id);
       showToast('Sefer listeden kaldırıldı.');
     },
     [showToast]
@@ -2351,7 +2821,9 @@ export default function App() {
 
   const handleAddDolmusStop = useCallback(
     (stop: Omit<DolmusStopRecord, 'id'>) => {
-      setDolmusStops((prev) => [...prev, { ...stop, id: `dolmus-${Date.now()}` }]);
+      const entry: DolmusStopRecord = { ...stop, id: `dolmus-${Date.now()}` };
+      setDolmusStops((prev) => [...prev, entry]);
+      void savePublicCatalogDoc('dolmusStops', entry.id, entry as unknown as Record<string, unknown>);
       showToast(`${stop.stopName} durak listesine eklendi.`);
     },
     [showToast]
@@ -2360,6 +2832,7 @@ export default function App() {
   const handleUpdateDolmusStop = useCallback(
     (updated: DolmusStopRecord) => {
       setDolmusStops((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      void savePublicCatalogDoc('dolmusStops', updated.id, updated as unknown as Record<string, unknown>);
       showToast(`${updated.stopName} bilgileri güncellendi.`);
     },
     [showToast]
@@ -2368,6 +2841,7 @@ export default function App() {
   const handleDeleteDolmusStop = useCallback(
     (id: string) => {
       setDolmusStops((prev) => prev.filter((d) => d.id !== id));
+      void deleteCollectionDoc('dolmusStops', id);
       showToast('Dolmuş durağı kaldırıldı.');
     },
     [showToast]
@@ -2375,7 +2849,9 @@ export default function App() {
 
   const handleAddAdBanner = useCallback(
     (ad: Omit<AdBannerItem, 'id'>) => {
-      setAdBanners((prev) => [{ ...ad, id: `ad-${Date.now()}` }, ...prev]);
+      const entry: AdBannerItem = { ...ad, id: `ad-${Date.now()}` };
+      setAdBanners((prev) => [entry, ...prev]);
+      void savePublicCatalogDoc('adBanners', entry.id, entry as unknown as Record<string, unknown>);
       showToast(`${ad.sponsorName} sponsor reklamı yayınlandı.`);
     },
     [showToast]
@@ -2384,6 +2860,7 @@ export default function App() {
   const handleUpdateAdBanner = useCallback(
     (updated: AdBannerItem) => {
       setAdBanners((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      void savePublicCatalogDoc('adBanners', updated.id, updated as unknown as Record<string, unknown>);
       showToast(`${updated.sponsorName} reklamı güncellendi.`);
     },
     [showToast]
@@ -2392,6 +2869,7 @@ export default function App() {
   const handleDeleteAdBanner = useCallback(
     (id: string) => {
       setAdBanners((prev) => prev.filter((a) => a.id !== id));
+      void deleteCollectionDoc('adBanners', id);
       showToast('Sponsor reklamı kaldırıldı.');
     },
     [showToast]
@@ -2400,7 +2878,9 @@ export default function App() {
   const handleAddPromoSlide = useCallback(
     (slide: Omit<PromoSlide, 'id'>) => {
       const isPublished = slide.published !== false;
-      setPromoSlides((prev) => [{ ...slide, published: isPublished, id: `slide-${Date.now()}` }, ...prev]);
+      const entry: PromoSlide = { ...slide, published: isPublished, id: `slide-${Date.now()}` };
+      setPromoSlides((prev) => [entry, ...prev]);
+      void saveCollectionDoc('promoSlides', entry.id, entry as unknown as Record<string, unknown>);
       showToast(
         isPublished
           ? `"${slide.title}" reklamı ana sayfada yayınlandı.`
@@ -2413,6 +2893,7 @@ export default function App() {
   const handleUpdatePromoSlide = useCallback(
     (updated: PromoSlide) => {
       setPromoSlides((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      void saveCollectionDoc('promoSlides', updated.id, updated as unknown as Record<string, unknown>);
       showToast(`"${updated.title}" reklam içeriği güncellendi.`);
     },
     [showToast]
@@ -2426,6 +2907,10 @@ export default function App() {
       setPromoSlides((prev) =>
         prev.map((s) => (s.id === id ? { ...s, published: nextPublished } : s))
       );
+      void saveCollectionDoc('promoSlides', id, {
+        ...(target as unknown as Record<string, unknown>),
+        published: nextPublished,
+      });
       showToast(
         nextPublished
           ? `"${target.title}" reklamı tekrar yayına alındı.`
@@ -2438,6 +2923,7 @@ export default function App() {
   const handleDeletePromoSlide = useCallback(
     (id: string) => {
       setPromoSlides((prev) => prev.filter((s) => s.id !== id));
+      void deleteCollectionDoc('promoSlides', id);
       showToast('Reklam bannerı tamamen silindi.');
     },
     [showToast]
@@ -2481,19 +2967,24 @@ export default function App() {
       };
 
       setScheduledNotifications((prev) => [record, ...prev]);
+      void saveCollectionDoc(
+        'scheduledNotifications',
+        record.id,
+        record as unknown as Record<string, unknown>
+      );
 
       if (sendImmediately) {
-        setNotifications((prev) => [
-          {
-            id: `not-admin-${nowMs}`,
-            title: payload.title,
-            detail: payload.detail,
-            timeLabel: 'Şimdi',
-            read: false,
-            targetTab: payload.targetTab,
-          },
-          ...prev,
-        ]);
+        const notif: AppNotification = {
+          id: `not-admin-${nowMs}`,
+          title: payload.title,
+          detail: payload.detail,
+          timeLabel: 'Şimdi',
+          read: false,
+          targetTab: payload.targetTab,
+          isBroadcast: payload.targetTab !== 'dashboard',
+        };
+        setNotifications((prev) => [notif, ...prev]);
+        void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
         showToast('Bildirim tüm üyelere ve telefon bildirim ekranına gönderildi.');
       } else {
         showToast(`Bildirim ${scheduledLabel} için zamanlandı.`);
@@ -2510,17 +3001,22 @@ export default function App() {
       setScheduledNotifications((prev) =>
         prev.map((s) => (s.id === id ? { ...s, status: 'Gönderildi', sentAt: nowLabel } : s))
       );
-      setNotifications((prev) => [
-        {
-          id: `not-sched-now-${Date.now()}`,
-          title: target.title,
-          detail: target.detail,
-          timeLabel: 'Şimdi',
-          read: false,
-          targetTab: target.targetTab,
-        },
-        ...prev,
-      ]);
+      void saveCollectionDoc('scheduledNotifications', id, {
+        ...(target as unknown as Record<string, unknown>),
+        status: 'Gönderildi',
+        sentAt: nowLabel,
+      });
+      const notif: AppNotification = {
+        id: `not-sched-now-${Date.now()}`,
+        title: target.title,
+        detail: target.detail,
+        timeLabel: 'Şimdi',
+        read: false,
+        targetTab: target.targetTab,
+        isBroadcast: target.targetTab !== 'dashboard',
+      };
+      setNotifications((prev) => [notif, ...prev]);
+      void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       showToast(`"${target.title}" bildirimi hemen gönderildi.`);
     },
     [scheduledNotifications, showToast]
@@ -2529,6 +3025,7 @@ export default function App() {
   const handleDeleteScheduledNotification = useCallback(
     (id: string) => {
       setScheduledNotifications((prev) => prev.filter((s) => s.id !== id));
+      void deleteCollectionDoc('scheduledNotifications', id);
       cancelNativeScheduledNotification(id).catch(() => undefined);
       showToast('Bildirim kaydı kaldırıldı.');
     },
@@ -2615,6 +3112,8 @@ export default function App() {
             slides={promoSlides.filter((slide) => slide.published !== false)}
             adBanners={adBanners}
             announcements={announcements}
+            unreadAnnouncements={unreadAnnouncements}
+            readAnnouncementIds={readAnnouncementIds}
             eventApplications={eventApplications}
             posts={posts}
             blockedUsers={blockedUsers}
@@ -2732,6 +3231,15 @@ export default function App() {
             onUpdateProfile={(name, phone, villageAddr, adanaAddr) => {
               const formatted = formatPersonName(name);
               const oldDigits = session.phone.replace(/\D/g, '');
+              if (session.authKey) {
+                void syncMemberProfileSelf(session.authKey, {
+                  fullName: formatted,
+                  phone,
+                  neighborhood: villageAddr,
+                  villageAddress: villageAddr,
+                  adanaAddress: adanaAddr,
+                });
+              }
               setMembers((prevMembers) =>
                 prevMembers.map((m) => {
                   const mDigits = m.phone.replace(/\D/g, '');
@@ -2884,6 +3392,9 @@ export default function App() {
             onReplyAidRequest={handleReplyAidRequest}
             onReplyAnnouncement={handleReplyAnnouncement}
             onNotify={showToast}
+            isFirebaseAdminVerified={isFirebaseAdmin}
+            firebaseAdminEmail={firebaseUser?.email}
+            onVerifyFirebaseAdmin={handleVerifyFirebaseAdmin}
           />
         )}
       </AppShell>

@@ -60,11 +60,31 @@ export function AnnouncementsView({
     );
   }, [announcements, filter, query]);
 
+  const totalPublished = useMemo(
+    () => announcements.filter((item) => item.published && item.approvalStatus === 'approved'),
+    [announcements]
+  );
+  const unreadPublishedCount = useMemo(
+    () => totalPublished.filter((item) => !readAnnouncementIds.includes(item.id)).length,
+    [totalPublished, readAnnouncementIds]
+  );
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
-          <h2 className="font-display text-xl sm:text-2xl font-bold text-[#202124] dark:text-[#F3F4F6]">Duyurular</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-[#202124] dark:text-[#F3F4F6]">Duyurular</h2>
+            <span
+              className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold tabular-nums ${
+                unreadPublishedCount > 0
+                  ? 'bg-[#981F35]/10 text-[#981F35] dark:bg-[#981F35]/20 dark:text-[#E56B7F]'
+                  : 'bg-[#25865B]/10 text-[#25865B] dark:text-[#4ADE80]'
+              }`}
+            >
+              {unreadPublishedCount > 0 ? `${unreadPublishedCount} okunmamış` : 'Tümü okundu'}
+            </span>
+          </div>
           <p className="text-xs sm:text-sm text-[#85858B] dark:text-[#A1A5B0] mt-0.5">
             Cenaze, düğün, köy etkinlikleri ve güncel iş ilanları
           </p>
@@ -131,23 +151,16 @@ export function AnnouncementsView({
                 a.eventId === item.id &&
                 a.applicantName.toLowerCase() === memberName.toLowerCase()
             );
-            const isUnread = !readAnnouncementIds.includes(item.id);
+            const isRead = readAnnouncementIds.includes(item.id);
             return (
-              <div key={item.id} className="relative">
-                {isUnread && (
-                  <span
-                    aria-label="Okunmamış duyuru"
-                    title="Okunmamış"
-                    className="pointer-events-none absolute top-2.5 right-2.5 z-10 w-2.5 h-2.5 rounded-full bg-[#981F35] ring-2 ring-white dark:ring-[#191B20]"
-                  />
-                )}
-                <AnnouncementCard
-                  item={item}
-                  approvedCount={approvedCount}
-                  myApplication={myApp}
-                  onSelect={onSelectAnnouncement}
-                />
-              </div>
+              <AnnouncementCard
+                key={item.id}
+                item={item}
+                approvedCount={approvedCount}
+                myApplication={myApp}
+                isRead={isRead}
+                onSelect={onSelectAnnouncement}
+              />
             );
           })}
         </div>
