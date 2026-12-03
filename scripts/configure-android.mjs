@@ -22,13 +22,22 @@ if (!fs.existsSync(path.join(rootDir, 'android'))) {
   process.exit(1);
 }
 
-// 1. Copy notification small icon badge into Android drawable resources
+// 1. Copy notification small icon badge and create transparent splash_blank drawable
 const badgeSrc = path.join(rootDir, 'src', 'assets', 'image', 'pwa-badge-96x96.png');
 const drawableDir = path.join(androidResDir, 'drawable');
 fs.mkdirSync(drawableDir, { recursive: true });
 if (fs.existsSync(badgeSrc)) {
   fs.copyFileSync(badgeSrc, path.join(drawableDir, 'pwa_badge_96x96.png'));
 }
+fs.writeFileSync(
+  path.join(drawableDir, 'splash_blank.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@android:color/transparent" />
+    <size android:width="1dp" android:height="1dp" />
+</shape>
+`
+);
 
 // 2. Ensure adaptive launcher icon background always resolves (prevents mipmap/ic_launcher_background not found)
 const valuesDir = path.join(androidResDir, 'values');
@@ -66,13 +75,13 @@ if (fs.existsSync(valuesV35Dir)) {
 }
 
 // 4. Write compatible non-fullscreen Android themes (API 22 - API 34)
-// NOTE: Use windowSplashScreenAnimatedIcon + postSplashScreenTheme on Theme.SplashScreen
-// and avoid android:background bitmap inheritance across child views.
+// NOTE: Use transparent @drawable/splash_blank so Android 12+ never displays a blurry zoomed mipmap squircle on startup.
 const valuesV23Dir = path.join(androidResDir, 'values-v23');
 const valuesV27Dir = path.join(androidResDir, 'values-v27');
 const valuesV29Dir = path.join(androidResDir, 'values-v29');
+const valuesV31Dir = path.join(androidResDir, 'values-v31');
 
-for (const dir of [valuesDir, valuesV23Dir, valuesV27Dir, valuesV29Dir]) {
+for (const dir of [valuesDir, valuesV23Dir, valuesV27Dir, valuesV29Dir, valuesV31Dir]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -98,7 +107,8 @@ const baseStylesXml = `<?xml version="1.0" encoding="utf-8"?>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">#F7F7F5</item>
-        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+        <item name="windowSplashScreenAnimationDuration">0</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
         <item name="android:windowBackground">#F7F7F5</item>
         <item name="android:windowFullscreen">false</item>
@@ -126,7 +136,8 @@ const v23StylesXml = `<?xml version="1.0" encoding="utf-8"?>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">#F7F7F5</item>
-        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+        <item name="windowSplashScreenAnimationDuration">0</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
         <item name="android:windowBackground">#F7F7F5</item>
         <item name="android:windowFullscreen">false</item>
@@ -156,7 +167,8 @@ const v27StylesXml = `<?xml version="1.0" encoding="utf-8"?>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">#F7F7F5</item>
-        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+        <item name="windowSplashScreenAnimationDuration">0</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
         <item name="android:windowBackground">#F7F7F5</item>
         <item name="android:windowFullscreen">false</item>
@@ -188,7 +200,48 @@ const v29StylesXml = `<?xml version="1.0" encoding="utf-8"?>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">#F7F7F5</item>
-        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+        <item name="windowSplashScreenAnimationDuration">0</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+        <item name="android:windowBackground">#F7F7F5</item>
+        <item name="android:windowFullscreen">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">#F7F7F5</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
+`;
+
+const v31StylesXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:windowFullscreen">false</item>
+        <item name="android:windowTranslucentStatus">false</item>
+        <item name="android:windowTranslucentNavigation">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">#F7F7F5</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowSplashScreenBackground">#F7F7F5</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+        <item name="android:background">@null</item>
+    </style>
+
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#F7F7F5</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+        <item name="windowSplashScreenAnimationDuration">0</item>
+        <item name="android:windowSplashScreenBackground">#F7F7F5</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
         <item name="android:windowBackground">#F7F7F5</item>
         <item name="android:windowFullscreen">false</item>
@@ -206,6 +259,7 @@ fs.writeFileSync(path.join(valuesDir, 'styles.xml'), baseStylesXml);
 fs.writeFileSync(path.join(valuesV23Dir, 'styles.xml'), v23StylesXml);
 fs.writeFileSync(path.join(valuesV27Dir, 'styles.xml'), v27StylesXml);
 fs.writeFileSync(path.join(valuesV29Dir, 'styles.xml'), v29StylesXml);
+fs.writeFileSync(path.join(valuesV31Dir, 'styles.xml'), v31StylesXml);
 
 // 5. Write null-safe MainActivity.java so non-fullscreen status bar, clock, battery, nav keys & native Excel/CSV export always work
 fs.mkdirSync(path.dirname(mainActivityPath), { recursive: true });

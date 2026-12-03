@@ -66,7 +66,7 @@ export function initNativeSystemBars(getIsDark: () => boolean): () => void {
     syncSystemStatusBar(getIsDark());
   };
 
-  SplashScreen.hide().catch(() => undefined);
+  SplashScreen.hide({ fadeOutDuration: 0 }).catch(() => undefined);
   apply();
 
   const t1 = window.setTimeout(apply, 250);

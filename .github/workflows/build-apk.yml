@@ -55,7 +55,7 @@ jobs:
       - name: Gorselleri ve Web Paketini Dogrula
         shell: bash
         run: |
-          for f in icon-only.png icon-foreground.png icon-background.png splash.png splash-dark.png sihli-logo.png pwa-badge-96x96.png; do
+          for f in icon-only.png icon-foreground.png icon-background.png splash.png splash-dark.png sihli-logo.png pwa-badge-96x96.png pwa-192x192.png pwa-512x512.png hero_sihli_mountains_1796038282290.jpg banner_sihli_culture_1796038281330.jpg store_mug_ceramic_1796038281703.jpg store_tshirt_cotton_1796038283784.jpg avatar_member_portrait_1796038283097.jpg; do
             test -f "src/assets/image/${f}" || { echo "Eksik gorsel: src/assets/image/${f}"; exit 1; }
           done
           npm run build
