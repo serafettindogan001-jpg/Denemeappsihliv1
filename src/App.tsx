@@ -48,6 +48,7 @@ import type {
   CommunityPost,
   ContactMessageRecord,
   CultureStory,
+  DailyNotificationConfig,
   DolmusStopRecord,
   EventApplication,
   FormReplyMessage,
@@ -76,9 +77,15 @@ import {
   dispatchPhoneNotification,
   registerNotificationServiceWorker,
   requestPhoneNotificationPermission,
+  syncDailyNotificationsWithDevice,
   syncScheduledNotificationsWithDevice,
   syncWatchedPendingMemberWithSW,
 } from './utils/phoneNotifications';
+import {
+  buildUpcomingDailyNotifications,
+  getIstanbulDateParts,
+  normalizeDailyNotificationConfig,
+} from './utils/dailyNotifications';
 import { AppShell } from './components/layout/AppShell';
 import { AuthView } from './components/views/AuthView';
 import { HomeView } from './components/views/HomeView';
@@ -442,11 +449,34 @@ export default function App() {
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [cartModalOpen, setCartModalOpen] = useState(false);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
+  const [dailyNotificationConfig, setDailyNotificationConfig] = useState<DailyNotificationConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-daily-notif-config-v1');
+      if (saved) {
+        return normalizeDailyNotificationConfig(JSON.parse(saved) as Partial<DailyNotificationConfig>);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return normalizeDailyNotificationConfig(null, getIstanbulDateParts().dayNumber);
+  });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const dispatchedNotifIdsRef = useRef<Set<string>>(
-    new Set(notifications.map((n) => n.id))
+  const dispatchedNotifIdsRef = useRef<Set<string>>((() => {
+    const initial = new Set<string>(INITIAL_NOTIFICATIONS.map((n) => n.id));
+    try {
+      const saved = window.localStorage.getItem('sihli-dispatched-notif-ids-v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as string[];
+        if (Array.isArray(parsed)) parsed.forEach((id) => initial.add(id));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return initial;
+  })());
+  const pendingNotificationTargetRef = useRef<{ tab: NavTab; serviceTab?: ServicePanelTab } | null>(
+    null
   );
-  const pendingNotificationTabRef = useRef<NavTab | null>(null);
 
   useEffect(() => {
     try {
@@ -522,8 +552,16 @@ export default function App() {
           title: item.title,
           body: item.detail,
           targetTab: item.targetTab,
+          targetServiceTab: item.targetServiceTab,
         }).catch(() => undefined);
       }
+    }
+
+    try {
+      const latestIds = Array.from(dispatchedNotifIdsRef.current).slice(-250);
+      window.localStorage.setItem('sihli-dispatched-notif-ids-v1', JSON.stringify(latestIds));
+    } catch {
+      // Ignore storage errors
     }
   }, [notifications, session, notificationsEnabled]);
 
@@ -541,6 +579,33 @@ export default function App() {
       notificationsEnabled ? scheduledNotifications : []
     ).catch(() => undefined);
   }, [scheduledNotifications, notificationsEnabled]);
+
+  // Persist & sync 3 daily automated dictionary/store notifications for closed-app delivery
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'sihli-daily-notif-config-v1',
+        JSON.stringify(dailyNotificationConfig)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    const upcomingDaily = notificationsEnabled
+      ? buildUpcomingDailyNotifications(lugatEntries, dailyNotificationConfig, 7)
+      : [];
+    syncDailyNotificationsWithDevice(upcomingDaily).catch(() => undefined);
+  }, [dailyNotificationConfig, lugatEntries, notificationsEnabled]);
+
+  // Foreground ticker so daily slots trigger promptly when due while app is open
+  useEffect(() => {
+    if (!dailyNotificationConfig.enabled) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void seedInitialFirestoreData();
+      }
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [dailyNotificationConfig.enabled]);
 
   // Background ticker to deliver scheduled notifications when due
   useEffect(() => {
@@ -670,8 +735,9 @@ export default function App() {
       if (Array.isArray(remoteReadAnnouncementIds)) {
         setReadAnnouncementIds(remoteReadAnnouncementIds);
       }
-      const queuedTab = pendingNotificationTabRef.current;
-      pendingNotificationTabRef.current = null;
+      const queued = pendingNotificationTargetRef.current;
+      pendingNotificationTargetRef.current = null;
+      const queuedTab = queued?.tab;
       const resolvedTab =
         queuedTab && !(queuedTab === 'dashboard' && newSession.role !== 'admin')
           ? queuedTab === 'reservations'
@@ -682,6 +748,9 @@ export default function App() {
             : 'home';
       if (queuedTab === 'reservations') {
         setActiveServiceTab('reservations');
+        setServiceViewMode('detail');
+      } else if (queuedTab === 'services' && queued?.serviceTab) {
+        setActiveServiceTab(queued.serviceTab);
         setServiceViewMode('detail');
       }
       setActiveTab(resolvedTab);
@@ -907,6 +976,8 @@ export default function App() {
       onSocialMedia: (cfg) => setSocialMedia(cfg),
       onBankTransferInfo: (cfg) => setBankTransferInfo(cfg),
       onVolunteerAreas: (areas) => setVolunteerAreas(areas),
+      onDailyNotificationConfig: (cfg) =>
+        setDailyNotificationConfig(normalizeDailyNotificationConfig(cfg)),
       onMembers: (items) => setMembers(items),
       onOrders: (items) => setOrders(items),
       onEventApplications: (items) => setEventApplications(items),
@@ -3131,8 +3202,25 @@ export default function App() {
     [showToast]
   );
 
+  const handleUpdateDailyNotificationConfig = useCallback(
+    (next: DailyNotificationConfig) => {
+      const normalized = normalizeDailyNotificationConfig(next);
+      setDailyNotificationConfig(normalized);
+      void saveAppSettingDoc(
+        'dailyNotificationConfig',
+        normalized as unknown as Record<string, unknown>
+      );
+      showToast(
+        normalized.enabled
+          ? `Günlük otomatik bildirim saatleri güncellendi (${normalized.slot1Time}, ${normalized.slot2Time}, ${normalized.slot3Time}).`
+          : 'Günlük otomatik bildirimler duraklatıldı.'
+      );
+    },
+    [showToast]
+  );
+
   useEffect(() => {
-    registerNotificationServiceWorker((tab) => {
+    registerNotificationServiceWorker((tab, serviceTab) => {
       setShowWelcomeSplash(false);
       setNotificationsModalOpen(false);
       setSearchModalOpen(false);
@@ -3141,10 +3229,10 @@ export default function App() {
       setSelectedSponsor(null);
       setSelectedAnnouncement(null);
       if (!session || (session.role !== 'admin' && session.status === 'Onay Bekliyor')) {
-        pendingNotificationTabRef.current = tab;
+        pendingNotificationTargetRef.current = { tab, serviceTab };
         return;
       }
-      handleNavigate(tab);
+      handleNavigate(tab, serviceTab);
     }).catch(() => undefined);
   }, [handleNavigate, session]);
 
@@ -3521,6 +3609,8 @@ export default function App() {
             onReplyAidRequest={handleReplyAidRequest}
             onReplyAnnouncement={handleReplyAnnouncement}
             onNotify={showToast}
+            dailyNotificationConfig={dailyNotificationConfig}
+            onUpdateDailyNotificationConfig={handleUpdateDailyNotificationConfig}
             isFirebaseAdminVerified={isFirebaseAdmin}
             firebaseAdminEmail={firebaseUser?.email}
             onVerifyFirebaseAdmin={handleVerifyFirebaseAdmin}
@@ -3583,12 +3673,12 @@ export default function App() {
             prev.map((n) => (isNotificationVisibleToSession(n) ? { ...n, read: true } : n))
           )
         }
-        onSelectTarget={(id, targetTab) => {
+        onSelectTarget={(id, targetTab, targetServiceTab) => {
           setNotifications((prev) =>
             prev.map((n) => (n.id === id ? { ...n, read: true } : n))
           );
           setNotificationsModalOpen(false);
-          handleNavigate(targetTab);
+          handleNavigate(targetTab, targetServiceTab);
         }}
       />
 

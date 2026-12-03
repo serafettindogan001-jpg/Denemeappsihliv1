@@ -269,9 +269,18 @@ export interface AppNotification {
   timeLabel: string;
   read: boolean;
   targetTab: NavTab;
+  targetServiceTab?: ServicePanelTab;
   recipientMemberId?: string;
   recipientPhone?: string;
   isBroadcast?: boolean;
+}
+
+export interface DailyNotificationConfig {
+  enabled: boolean;
+  startDayNumber: number;
+  slot1Time: string;
+  slot2Time: string;
+  slot3Time: string;
 }
 
 export interface ScheduledNotificationRecord {

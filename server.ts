@@ -29,6 +29,12 @@ import {
   signSessionToken,
   type AuthRequest,
 } from './src/middleware/auth.ts';
+import {
+  buildDailyNotificationsForDay,
+  getIstanbulDateParts,
+  normalizeDailyNotificationConfig,
+} from './src/utils/dailyNotifications.ts';
+import type { DailyNotificationConfig } from './src/types/sihli.ts';
 
 const ADMIN_PASS_DIGEST =
   '8faa021612f3e5697220b208409b87b91527c8fb55876877eacf11abd5c75da9';
@@ -154,6 +160,10 @@ function serializePost(row: typeof posts.$inferSelect) {
 }
 
 function serializeNotification(row: typeof notifications.$inferSelect) {
+  const targetServiceTab =
+    row.targetTab === 'services' && row.id.startsWith('not-daily-')
+      ? 'dictionary'
+      : undefined;
   return {
     id: row.id,
     title: row.title,
@@ -161,6 +171,7 @@ function serializeNotification(row: typeof notifications.$inferSelect) {
     timeLabel: row.timeLabel,
     read: row.read,
     targetTab: row.targetTab,
+    targetServiceTab,
     recipientMemberId: row.recipientMemberId || undefined,
     recipientPhone: row.recipientPhone || undefined,
     isBroadcast: row.isBroadcast,
@@ -183,8 +194,80 @@ function sortLugatEntries(rows: Array<typeof lugatEntries.$inferSelect>) {
       meaning: r.meaning,
       example: r.example,
       contributor: r.contributor || 'Yönetici',
-      approvalStatus: r.approvalStatus,
+      approvalStatus: r.approvalStatus as 'approved' | 'pending' | 'rejected',
     }));
+}
+
+let dailySyncPromise: Promise<void> | null = null;
+async function ensureDailyNotificationsForToday(): Promise<void> {
+  if (dailySyncPromise) return dailySyncPromise;
+  dailySyncPromise = (async () => {
+    try {
+      const today = getIstanbulDateParts();
+      const existingRows = await db
+        .select()
+        .from(collectionItems)
+        .where(
+          and(
+            eq(collectionItems.collection, 'appSettings'),
+            eq(collectionItems.docId, 'dailyNotificationConfig')
+          )
+        );
+
+      let config: DailyNotificationConfig;
+      if (existingRows.length === 0) {
+        config = normalizeDailyNotificationConfig(null, today.dayNumber);
+        await db
+          .insert(collectionItems)
+          .values({
+            collection: 'appSettings',
+            docId: 'dailyNotificationConfig',
+            isPublic: true,
+            data: config as unknown as Record<string, unknown>,
+          })
+          .onConflictDoNothing();
+      } else {
+        config = normalizeDailyNotificationConfig(
+          existingRows[0].data as Partial<DailyNotificationConfig>,
+          today.dayNumber
+        );
+      }
+
+      if (!config.enabled) return;
+
+      const lugatRows = await db
+        .select()
+        .from(lugatEntries)
+        .where(eq(lugatEntries.approvalStatus, 'approved'))
+        .orderBy(asc(lugatEntries.sortOrder));
+
+      const sortedWords = sortLugatEntries(lugatRows);
+      const daySpecs = buildDailyNotificationsForDay(sortedWords, today.dayNumber, config);
+
+      for (const spec of daySpecs) {
+        if (today.minutesOfDay < spec.slotMinutes) continue;
+        await db
+          .insert(notifications)
+          .values({
+            id: spec.id,
+            title: spec.title,
+            detail: spec.detail,
+            timeLabel: `Bugün · ${spec.slotTime}`,
+            read: false,
+            targetTab: spec.targetTab,
+            recipientMemberId: null,
+            recipientPhone: null,
+            isBroadcast: true,
+          })
+          .onConflictDoNothing({ target: notifications.id });
+      }
+    } catch (error) {
+      console.error('Daily notification check skipped:', error);
+    } finally {
+      dailySyncPromise = null;
+    }
+  })();
+  return dailySyncPromise;
 }
 
 async function startServer() {
@@ -476,6 +559,7 @@ async function startServer() {
   app.get('/api/public/bootstrap', async (_req, res) => {
     try {
       await ensureSeededDatabase();
+      await ensureDailyNotificationsForToday();
 
       const [
         annRows,
@@ -560,6 +644,7 @@ async function startServer() {
   app.get('/api/member/bootstrap', requireSession, async (req: AuthRequest, res) => {
     try {
       await ensureSeededDatabase();
+      await ensureDailyNotificationsForToday();
       const authKey = req.memberAuth?.authKey;
       const memberId = req.memberAuth?.memberId;
 
@@ -961,6 +1046,7 @@ async function startServer() {
   app.get('/api/admin/bootstrap', requireAdmin, async (_req: AuthRequest, res) => {
     try {
       await ensureSeededDatabase();
+      await ensureDailyNotificationsForToday();
       const [
         memberRows,
         annRows,
@@ -1351,6 +1437,9 @@ async function startServer() {
             updatedAt: new Date(),
           },
         });
+      if (settingId === 'dailyNotificationConfig') {
+        await ensureDailyNotificationsForToday();
+      }
       return res.json({ ok: true });
     } catch (error) {
       console.error('Update app setting failed:', error);
@@ -1379,6 +1468,11 @@ async function startServer() {
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
+    setInterval(() => {
+      ensureSeededDatabase()
+        .then(() => ensureDailyNotificationsForToday())
+        .catch(() => undefined);
+    }, 60 * 1000);
   });
 }
 

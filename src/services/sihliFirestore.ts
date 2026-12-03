@@ -28,6 +28,7 @@ import type {
   CommunityPost,
   ContactMessageRecord,
   CultureStory,
+  DailyNotificationConfig,
   DolmusStopRecord,
   EventApplication,
   GalleryPhoto,
@@ -807,6 +808,7 @@ export interface FirestoreSyncCallbacks {
   onReports?: (items: ReportRecord[]) => void;
   onScheduledNotifications?: (items: ScheduledNotificationRecord[]) => void;
   onMemberSelf?: (member: MemberRecord) => void;
+  onDailyNotificationConfig?: (cfg: DailyNotificationConfig) => void;
 }
 
 interface BootstrapPayload {
@@ -838,6 +840,7 @@ interface BootstrapPayload {
     socialMedia?: SocialMediaConfig;
     bankTransferInfo?: BankTransferConfig;
     volunteerAreas?: { areas?: string[] };
+    dailyNotificationConfig?: DailyNotificationConfig;
   };
 }
 
@@ -931,6 +934,9 @@ export function subscribePublicCollections(
     }
     if (Array.isArray(data.settings?.volunteerAreas?.areas)) {
       callbacks.onVolunteerAreas(data.settings.volunteerAreas.areas.map(String));
+    }
+    if (data.settings?.dailyNotificationConfig && callbacks.onDailyNotificationConfig) {
+      callbacks.onDailyNotificationConfig(data.settings.dailyNotificationConfig);
     }
 
     if (isAdmin) {

@@ -69,6 +69,7 @@ import type {
   CommunityPost,
   ContactMessageRecord,
   CultureStory,
+  DailyNotificationConfig,
   DolmusStopRecord,
   EventApplication,
   FormReplyMessage,
@@ -93,6 +94,11 @@ import {
   requestPhoneNotificationPermission,
   type PhoneNotificationPermission,
 } from '../../utils/phoneNotifications';
+import {
+  buildDailyNotificationsForDay,
+  getIstanbulDateParts,
+  normalizeDailyNotificationConfig,
+} from '../../utils/dailyNotifications';
 import {
   ABB_405_OFFICIAL_URL,
   CULTURE_BANNER_IMAGE,
@@ -240,6 +246,8 @@ interface DashboardViewProps {
   onReplyAidRequest: (reqId: string, text: string) => void;
   onReplyAnnouncement: (annId: string, text: string) => void;
   onNotify?: (msg: string) => void;
+  dailyNotificationConfig?: DailyNotificationConfig;
+  onUpdateDailyNotificationConfig?: (next: DailyNotificationConfig) => void;
   isFirebaseAdminVerified?: boolean;
   firebaseAdminEmail?: string | null;
   onVerifyFirebaseAdmin?: () => Promise<GoogleAuthAttemptResult | void> | void;
@@ -401,6 +409,8 @@ export function DashboardView({
   onReplyAidRequest,
   onReplyAnnouncement,
   onNotify,
+  dailyNotificationConfig,
+  onUpdateDailyNotificationConfig,
 }: DashboardViewProps) {
   const [section, setSection] = useState<DashboardSection>('overview');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -440,6 +450,14 @@ export function DashboardView({
     const mm = String(d.getMinutes()).padStart(2, '0');
     return `${hh}:${mm}`;
   });
+  const [dailyDraft, setDailyDraft] = useState<DailyNotificationConfig>(() =>
+    normalizeDailyNotificationConfig(dailyNotificationConfig)
+  );
+  useEffect(() => {
+    if (dailyNotificationConfig) {
+      setDailyDraft(normalizeDailyNotificationConfig(dailyNotificationConfig));
+    }
+  }, [dailyNotificationConfig]);
   const [deviceNotifPerm, setDeviceNotifPerm] = useState<PhoneNotificationPermission>(() =>
     getPhoneNotificationPermission()
   );
@@ -7359,6 +7377,138 @@ export function DashboardView({
                   </button>
                 </div>
               </div>
+
+              {/* Günlük Otomatik Bildirimler (3 Vakit) */}
+              {(() => {
+                const approvedWords = lugatEntries.filter(
+                  (e) => !e.approvalStatus || e.approvalStatus === 'approved'
+                );
+                const todayPreview = buildDailyNotificationsForDay(
+                  approvedWords,
+                  getIstanbulDateParts().dayNumber,
+                  dailyDraft
+                );
+                return (
+                  <div className="bg-white dark:bg-[#191B20] rounded-3xl border border-[#ECECEF] dark:border-[#2A2D36] p-5 sm:p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-xl bg-[#C4A46B]/18 text-[#8F6F36] dark:text-[#E5C17B] flex items-center justify-center shrink-0">
+                          <Sparkles className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h2 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
+                            Günlük Otomatik Bildirimler (3 Vakit)
+                          </h2>
+                          <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">
+                            Her gün belirlenen saatlerde tüm üyelere otomatik sırayla sözlük kelimesi, sözlük katkısı ve mağaza hatırlatması gider.
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={dailyDraft.enabled}
+                        onClick={() => {
+                          const updated = { ...dailyDraft, enabled: !dailyDraft.enabled };
+                          setDailyDraft(updated);
+                          onUpdateDailyNotificationConfig?.(updated);
+                        }}
+                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                          dailyDraft.enabled
+                            ? 'bg-[#25865B]/12 border-[#25865B]/30 text-[#25865B] dark:text-[#4ADE80]'
+                            : 'bg-[#F7F7F5] dark:bg-[#111215] border-[#ECECEF] dark:border-[#2A2D36] text-[#85858B] dark:text-[#A1A5B0]'
+                        }`}
+                      >
+                        <span>{dailyDraft.enabled ? 'Otomatik Gönderim Açık' : 'Duraklatıldı'}</span>
+                        <span
+                          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                            dailyDraft.enabled ? 'bg-[#25865B]' : 'bg-[#D1D5DB] dark:bg-[#2A2D36]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                              dailyDraft.enabled ? 'translate-x-4.5' : 'translate-x-1'
+                            }`}
+                          />
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {todayPreview.map((slotItem, idx) => {
+                        const timeVal =
+                          idx === 0
+                            ? dailyDraft.slot1Time
+                            : idx === 1
+                            ? dailyDraft.slot2Time
+                            : dailyDraft.slot3Time;
+                        const onTimeChange = (val: string) => {
+                          setDailyDraft((prev) =>
+                            idx === 0
+                              ? { ...prev, slot1Time: val }
+                              : idx === 1
+                              ? { ...prev, slot2Time: val }
+                              : { ...prev, slot3Time: val }
+                          );
+                        };
+                        return (
+                          <div
+                            key={slotItem.id}
+                            className="rounded-2xl bg-[#F7F7F5] dark:bg-[#111215] border border-[#ECECEF] dark:border-[#2A2D36] p-3.5 flex flex-col justify-between gap-2.5"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#981F35] dark:text-[#E56B7F]">
+                                  {idx === 2 ? (
+                                    <ShoppingBag className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <BookOpen className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{idx + 1}. Bildirim</span>
+                                </span>
+                                <input
+                                  type="time"
+                                  aria-label={`${idx + 1}. bildirim saati`}
+                                  value={timeVal}
+                                  onChange={(e) => onTimeChange(e.target.value)}
+                                  className="px-2 py-1 rounded-lg border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] font-mono text-xs font-semibold text-[#202124] dark:text-[#F3F4F6]"
+                                />
+                              </div>
+                              <p className="text-xs font-bold text-[#202124] dark:text-[#F3F4F6] pt-1">
+                                {slotItem.title}
+                              </p>
+                              <p className="text-[11px] text-[#5E5E64] dark:text-[#A1A5B0] leading-relaxed">
+                                {slotItem.detail}
+                              </p>
+                            </div>
+                            <p className="text-[10px] font-medium text-[#85858B] dark:text-[#A1A5B0]">
+                              {idx === 0
+                                ? `Sözlükten sırayla (${approvedWords.length} kelime)`
+                                : idx === 1
+                                ? 'Hedef: Yöresel Sözlük sayfası'
+                                : 'Hedef: Dernek Store satış sayfası'}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <p className="text-[11px] text-[#85858B] dark:text-[#A1A5B0]">
+                        Saatler Türkiye saatine (TSİ) göre otomatik çalışır.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateDailyNotificationConfig?.(dailyDraft)}
+                        className="min-h-[38px] px-4 rounded-xl bg-[#202124] dark:bg-[#981F35] hover:bg-black dark:hover:bg-[#681525] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Saatleri Kaydet
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Anlık veya Tarih-Saat Zamanlamalı Bildirim Formu */}
               <form

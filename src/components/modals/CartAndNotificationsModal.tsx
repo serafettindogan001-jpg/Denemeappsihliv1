@@ -19,6 +19,7 @@ import type {
   CartItem,
   NavTab,
   PaymentMethod,
+  ServicePanelTab,
 } from '../../types/sihli';
 import { ASSOCIATION_BANK_INFO } from '../../data/sihliData';
 
@@ -449,7 +450,7 @@ export function NotificationsModal({
   onToggleNotificationsEnabled?: () => void;
   onClose: () => void;
   onMarkAllRead: () => void;
-  onSelectTarget: (id: string, targetTab: NavTab) => void;
+  onSelectTarget: (id: string, targetTab: NavTab, targetServiceTab?: ServicePanelTab) => void;
 }) {
   if (!open) return null;
 
@@ -520,7 +521,7 @@ export function NotificationsModal({
             <button
               key={n.id}
               type="button"
-              onClick={() => onSelectTarget(n.id, n.targetTab)}
+              onClick={() => onSelectTarget(n.id, n.targetTab, n.targetServiceTab)}
               className={`w-full text-left px-5 py-3.5 transition-colors cursor-pointer ${
                 n.read
                   ? 'bg-white dark:bg-[#191B20] hover:bg-[#F7F7F5] dark:hover:bg-[#23262E]'

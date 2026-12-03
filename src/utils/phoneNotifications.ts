@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import type { NavTab, ScheduledNotificationRecord } from '../types/sihli';
+import type { NavTab, ScheduledNotificationRecord, ServicePanelTab } from '../types/sihli';
+import type { DailyNotificationSpec } from './dailyNotifications';
 
 export type PhoneNotificationPermission = 'granted' | 'denied' | 'default' | 'unsupported';
 
@@ -14,8 +15,25 @@ const VALID_NAV_TABS = new Set<NavTab>([
   'dashboard',
 ]);
 
-let latestNavigateHandler: ((tab: NavTab) => void) | null = null;
-let pendingDeepLinkTab: NavTab | null = null;
+const VALID_SERVICE_TABS = new Set<ServicePanelTab>([
+  'reservations',
+  'job-applications',
+  'contact',
+  'volunteer',
+  'aid',
+  'about',
+  'prayer',
+  'transport',
+  'sponsors',
+  'gallery',
+  'dictionary',
+  'community',
+  'daily',
+  'culture',
+]);
+
+let latestNavigateHandler: ((tab: NavTab, serviceTab?: ServicePanelTab) => void) | null = null;
+let pendingDeepLink: { tab: NavTab; serviceTab?: ServicePanelTab } | null = null;
 let nativeListenersRegistered = false;
 let swListenerRegistered = false;
 
@@ -26,12 +44,20 @@ function normalizeNavTab(raw: unknown): NavTab {
   return 'home';
 }
 
-function handleIncomingNavigation(rawTab: unknown): void {
+function normalizeServiceTab(raw: unknown): ServicePanelTab | undefined {
+  if (typeof raw === 'string' && VALID_SERVICE_TABS.has(raw as ServicePanelTab)) {
+    return raw as ServicePanelTab;
+  }
+  return undefined;
+}
+
+function handleIncomingNavigation(rawTab: unknown, rawServiceTab?: unknown): void {
   const tab = normalizeNavTab(rawTab);
+  const serviceTab = normalizeServiceTab(rawServiceTab);
   if (latestNavigateHandler) {
-    latestNavigateHandler(tab);
+    latestNavigateHandler(tab, serviceTab);
   } else {
-    pendingDeepLinkTab = tab;
+    pendingDeepLink = { tab, serviceTab };
   }
 }
 
@@ -68,28 +94,30 @@ export async function ensureAndroidNotificationChannel(): Promise<void> {
 }
 
 export async function registerNotificationServiceWorker(
-  onNavigateTab?: (tab: NavTab) => void
+  onNavigateTab?: (tab: NavTab, serviceTab?: ServicePanelTab) => void
 ): Promise<ServiceWorkerRegistration | null> {
   if (typeof window === 'undefined') return null;
 
   if (onNavigateTab) {
     latestNavigateHandler = onNavigateTab;
-    if (pendingDeepLinkTab) {
-      const queuedTab = pendingDeepLinkTab;
-      pendingDeepLinkTab = null;
-      onNavigateTab(queuedTab);
+    if (pendingDeepLink) {
+      const queued = pendingDeepLink;
+      pendingDeepLink = null;
+      onNavigateTab(queued.tab, queued.serviceTab);
     }
   }
 
-  // Handle ?tab=... deep link when opened via PWA Service Worker notification click
+  // Handle ?tab=...&serviceTab=... deep link when opened via PWA Service Worker notification click
   try {
     const url = new URL(window.location.href);
     const urlTab = url.searchParams.get('tab');
+    const urlServiceTab = url.searchParams.get('serviceTab');
     if (urlTab && VALID_NAV_TABS.has(urlTab as NavTab)) {
       url.searchParams.delete('tab');
+      url.searchParams.delete('serviceTab');
       const cleaned = `${url.pathname}${url.search}${url.hash}`;
       window.history.replaceState({}, '', cleaned || '/');
-      handleIncomingNavigation(urlTab);
+      handleIncomingNavigation(urlTab, urlServiceTab);
     }
   } catch {
     // Ignore URL parsing errors
@@ -103,7 +131,8 @@ export async function registerNotificationServiceWorker(
       try {
         await LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
           const targetTab = event.notification.extra?.targetTab;
-          handleIncomingNavigation(targetTab);
+          const targetServiceTab = event.notification.extra?.targetServiceTab;
+          handleIncomingNavigation(targetTab, targetServiceTab);
         });
       } catch {
         nativeListenersRegistered = false;
@@ -120,9 +149,11 @@ export async function registerNotificationServiceWorker(
     if (!swListenerRegistered) {
       swListenerRegistered = true;
       navigator.serviceWorker.addEventListener('message', (event) => {
-        const data = event.data as { type?: string; targetTab?: NavTab } | undefined;
+        const data = event.data as
+          | { type?: string; targetTab?: NavTab; targetServiceTab?: ServicePanelTab }
+          | undefined;
         if (data?.type === 'NAVIGATE_TAB' && data.targetTab) {
-          handleIncomingNavigation(data.targetTab);
+          handleIncomingNavigation(data.targetTab, data.targetServiceTab);
         }
       });
     }
@@ -174,10 +205,12 @@ export async function dispatchPhoneNotification(payload: {
   title: string;
   body: string;
   targetTab?: NavTab;
+  targetServiceTab?: ServicePanelTab;
 }): Promise<void> {
   if (typeof window === 'undefined') return;
 
   const targetTab = normalizeNavTab(payload.targetTab || 'home');
+  const targetServiceTab = normalizeServiceTab(payload.targetServiceTab);
 
   if (Capacitor.isNativePlatform()) {
     try {
@@ -200,7 +233,7 @@ export async function dispatchPhoneNotification(payload: {
             smallIcon: 'pwa_badge_96x96',
             iconColor: '#981F35',
             autoCancel: true,
-            extra: { targetTab },
+            extra: { targetTab, targetServiceTab },
           },
         ],
       });
@@ -211,6 +244,9 @@ export async function dispatchPhoneNotification(payload: {
   }
 
   if ('Notification' in window && Notification.permission === 'granted') {
+    const deepUrl = targetServiceTab
+      ? `/?tab=${encodeURIComponent(targetTab)}&serviceTab=${encodeURIComponent(targetServiceTab)}`
+      : `/?tab=${encodeURIComponent(targetTab)}`;
     try {
       if ('serviceWorker' in navigator) {
         const reg = await navigator.serviceWorker.getRegistration();
@@ -220,7 +256,7 @@ export async function dispatchPhoneNotification(payload: {
             icon: '/pwa-192x192.png',
             badge: '/pwa-badge-96x96.png',
             tag: payload.id,
-            data: { targetTab, url: `/?tab=${encodeURIComponent(targetTab)}` },
+            data: { targetTab, targetServiceTab, url: deepUrl },
           });
           return;
         }
@@ -232,7 +268,7 @@ export async function dispatchPhoneNotification(payload: {
       });
       n.onclick = () => {
         window.focus();
-        handleIncomingNavigation(targetTab);
+        handleIncomingNavigation(targetTab, targetServiceTab);
         n.close();
       };
     } catch {
@@ -282,9 +318,70 @@ export async function syncScheduledNotificationsWithDevice(
   try {
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.getRegistration();
-      reg?.active?.postMessage({
+      const worker = reg?.active || reg?.waiting || reg?.installing;
+      worker?.postMessage({
         type: 'SYNC_SCHEDULED',
         items: pending,
+      });
+    }
+  } catch {
+    // Ignore SW sync errors
+  }
+}
+
+export async function syncDailyNotificationsWithDevice(
+  items: DailyNotificationSpec[]
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await ensureAndroidNotificationChannel();
+      const pendingInfo = await LocalNotifications.getPending().catch(() => ({ notifications: [] }));
+      const existingDailyIds = (pendingInfo.notifications || [])
+        .filter((n) => n.extra && n.extra.isDailyAuto === true)
+        .map((n) => ({ id: n.id }));
+
+      if (existingDailyIds.length > 0) {
+        await LocalNotifications.cancel({ notifications: existingDailyIds }).catch(() => undefined);
+      }
+
+      const now = Date.now();
+      const futurePayloads = items
+        .filter((item) => item.scheduledAtMs > now + 5000)
+        .map((item) => ({
+          id: hashIdToInt(item.id),
+          title: item.title,
+          body: item.detail,
+          largeBody: item.detail,
+          channelId: 'sihli-genel',
+          smallIcon: 'pwa_badge_96x96',
+          iconColor: '#981F35',
+          autoCancel: true,
+          schedule: { at: new Date(item.scheduledAtMs), allowWhileIdle: true },
+          extra: {
+            isDailyAuto: true,
+            targetTab: item.targetTab,
+            targetServiceTab: item.targetServiceTab,
+          },
+        }));
+
+      if (futurePayloads.length > 0) {
+        await LocalNotifications.schedule({ notifications: futurePayloads });
+      }
+    } catch {
+      // Ignore outside native APK
+    }
+    return;
+  }
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const worker = reg?.active || reg?.waiting || reg?.installing;
+      worker?.postMessage({
+        type: 'SYNC_DAILY',
+        items,
       });
     }
   } catch {
