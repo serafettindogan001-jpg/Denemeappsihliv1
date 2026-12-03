@@ -401,9 +401,6 @@ export function DashboardView({
   onReplyAidRequest,
   onReplyAnnouncement,
   onNotify,
-  isFirebaseAdminVerified = false,
-  firebaseAdminEmail,
-  onVerifyFirebaseAdmin,
 }: DashboardViewProps) {
   const [section, setSection] = useState<DashboardSection>('overview');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -427,9 +424,6 @@ export function DashboardView({
   const [socialDraft, setSocialDraft] = useState<SocialMediaConfig>(socialMedia);
   const [socialSavedFlash, setSocialSavedFlash] = useState(false);
   const [recentlyApprovedMember, setRecentlyApprovedMember] = useState<MemberRecord | null>(null);
-  const [verifyPending, setVerifyPending] = useState(false);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
-  const [verifyFallbackUrl, setVerifyFallbackUrl] = useState<string | null>(null);
 
   // Notification Composer & Scheduler Draft
   const [notifTitle, setNotifTitle] = useState('');
@@ -1844,76 +1838,6 @@ export function DashboardView({
         )}
 
         <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 pb-10 space-y-6">
-          {!isFirebaseAdminVerified ? (
-            <div className="rounded-2xl bg-[#981F35]/8 dark:bg-[#981F35]/18 border border-[#981F35]/25 p-4 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  <ShieldCheck className="w-5 h-5 text-[#981F35] dark:text-[#E56B7F] shrink-0 mt-0.5" />
-                  <div className="text-xs space-y-0.5">
-                    <p className="font-display text-sm font-bold text-[#202124] dark:text-[#F3F4F6]">
-                      Canlı Çoklu Cihaz Veritabanı Doğrulaması Gerekli
-                    </p>
-                    <p className="text-[#5E5E64] dark:text-[#A1A5B0] leading-relaxed">
-                      Başka cihazlardan açılan yeni üyelik başvurularını, siparişleri ve formları anlık görebilmek için yönetici Google hesabınızla (<span className="font-mono font-semibold">serafettindogan001@gmail.com</span>) doğrulama yapın.
-                    </p>
-                  </div>
-                </div>
-                {onVerifyFirebaseAdmin && (
-                  <button
-                    type="button"
-                    disabled={verifyPending}
-                    onClick={async () => {
-                      setVerifyError(null);
-                      setVerifyFallbackUrl(null);
-                      setVerifyPending(true);
-                      try {
-                        const res = await onVerifyFirebaseAdmin();
-                        if (res && !res.ok) {
-                          setVerifyError(res.error || 'Google doğrulaması tamamlanamadı.');
-                          if (res.needsStandaloneTab && res.standaloneUrl) {
-                            setVerifyFallbackUrl(res.standaloneUrl);
-                          }
-                        }
-                      } finally {
-                        setVerifyPending(false);
-                      }
-                    }}
-                    className="min-h-[40px] px-4 rounded-xl bg-[#981F35] hover:bg-[#681525] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <ShieldCheck className="w-4 h-4" />
-                    <span>{verifyPending ? 'Kontrol Ediliyor...' : 'Google ile Doğrula'}</span>
-                  </button>
-                )}
-              </div>
-              {verifyError && (
-                <div className="pt-2 border-t border-[#981F35]/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <p className="text-xs font-medium text-[#C9364B] dark:text-[#FB7185]">
-                    {verifyError}
-                  </p>
-                  {verifyFallbackUrl && (
-                    <a
-                      href={verifyFallbackUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[38px] px-3.5 rounded-xl border border-[#981F35]/35 bg-white/80 dark:bg-[#191B20] text-[#981F35] dark:text-[#E56B7F] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Chrome&apos;da Aç ve Doğrula</span>
-                    </a>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : (
-            firebaseAdminEmail && (
-              <div className="rounded-xl bg-[#25865B]/8 dark:bg-[#25865B]/15 border border-[#25865B]/25 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-[#25865B] dark:text-[#4ADE80]">
-                <span className="inline-flex items-center gap-2 font-medium">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Canlı Firestore veritabanı senkronizasyonu aktif ({firebaseAdminEmail})</span>
-                </span>
-              </div>
-            )
-          )}
 
           {/* 1. OVERVIEW & EKSİKLERİ GÖR */}
           {section === 'overview' && (

@@ -67,7 +67,7 @@ interface ProfileViewProps {
   onUpdatePassword: (
     currentPassword: string,
     newPassword: string
-  ) => { ok: boolean; message: string };
+  ) => Promise<{ ok: boolean; message: string }> | { ok: boolean; message: string };
   onDeleteAccount: () => void;
   onUpdateAvatar: (avatarUrl: string) => void;
   onLogout: () => void;
@@ -165,7 +165,7 @@ export function ProfileView({
     onNotify('Profil ve ikametgah bilgileriniz güncellendi.');
   };
 
-  const handleSavePassword = (e: FormEvent) => {
+  const handleSavePassword = async (e: FormEvent) => {
     e.preventDefault();
     setPasswordFeedback(null);
     if (!currentPassword.trim()) {
@@ -180,7 +180,7 @@ export function ProfileView({
       setPasswordFeedback({ type: 'error', text: 'Yeni şifreler birbiriyle eşleşmiyor.' });
       return;
     }
-    const result = onUpdatePassword(currentPassword.trim(), newPassword.trim());
+    const result = await onUpdatePassword(currentPassword.trim(), newPassword.trim());
     if (!result.ok) {
       setPasswordFeedback({ type: 'error', text: result.message });
       return;

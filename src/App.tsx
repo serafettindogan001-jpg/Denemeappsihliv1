@@ -92,18 +92,12 @@ import { CreateSheetModal, type SheetMode } from './components/modals/CreateShee
 import { CartModal, NotificationsModal } from './components/modals/CartAndNotificationsModal';
 import { GlobalSearchModal } from './components/modals/GlobalSearchModal';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { collection, doc, onSnapshot } from 'firebase/firestore';
-import {
-  auth,
-  db,
-  FIREBASE_PROJECT_INFO,
-  handleFirestoreError,
-  OperationType,
-  sanitizeFirestoreId,
-} from './firebase';
+import { auth, FIREBASE_PROJECT_INFO, sanitizeFirestoreId } from './firebase';
 import {
   checkIsFirebaseAdmin,
+  clearBackendSessionToken,
   deleteCollectionDoc,
+  deleteMemberAccountRemote,
   fetchMemberStatus,
   saveAppSettingDoc,
   saveCollectionDoc,
@@ -116,6 +110,7 @@ import {
   syncMemberProfileSelf,
   syncMemberReadAnnouncements,
   updateAnnouncementRepliesInFirestore,
+  updateMemberPasswordRemote,
   updateMemberStatusByAdmin,
   updateOrderWithMirror,
   updatePostCommentsInFirestore,
@@ -726,6 +721,7 @@ export default function App() {
   );
 
   const handleLogout = useCallback(() => {
+    clearBackendSessionToken();
     void signOut(auth).catch(() => undefined);
     setSession(null);
     setActiveTab('home');
@@ -866,9 +862,11 @@ export default function App() {
     });
   }, []);
 
-  // Live Firestore subscriptions (public catalogs + admin-scoped member/order/submission lists)
+  const effectiveAdmin = Boolean(isFirebaseAdmin || session?.role === 'admin');
+
+  // Cloud SQL live subscriptions (public catalogs + admin/member scoped sync)
   useEffect(() => {
-    return subscribePublicCollections(isFirebaseAdmin, {
+    return subscribePublicCollections(effectiveAdmin, {
       onAnnouncements: (items) => setAnnouncements(sortAnnouncementsNewestFirst(items)),
       onPosts: (items) =>
         setPosts((prev) => {
@@ -918,91 +916,80 @@ export default function App() {
       onVolunteers: (items) => setVolunteers(items),
       onReports: (items) => setReports(items),
       onScheduledNotifications: (items) => setScheduledNotifications(items),
+      onMemberSelf: (member) => {
+        setSession((prev) => {
+          if (!prev || prev.memberId !== member.id) return prev;
+          if (
+            prev.status === member.status &&
+            prev.fullName === member.fullName &&
+            prev.phone === member.phone &&
+            prev.neighborhood === member.neighborhood
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            status: member.status,
+            fullName: member.fullName,
+            phone: member.phone,
+            neighborhood: member.neighborhood,
+            villageAddress: member.villageAddress,
+            adanaAddress: member.adanaAddress,
+            avatar: member.avatar || prev.avatar,
+          };
+        });
+        if (Array.isArray(member.readAnnouncementIds)) {
+          const ids = member.readAnnouncementIds;
+          setReadAnnouncementIds((prev) => {
+            if (prev.length === ids.length && prev.every((v, i) => v === ids[i])) return prev;
+            return ids;
+          });
+        }
+      },
     });
-  }, [isFirebaseAdmin]);
+  }, [effectiveAdmin, session?.memberId]);
 
-  // Member-scoped live sync for approval status, read announcements, and own orders
+  // Member-scoped visibility-aware polling for approval status
   useEffect(() => {
-    const unsubs: (() => void)[] = [];
-    if (session?.memberId) {
-      const safeMemId = sanitizeFirestoreId(session.memberId);
-      unsubs.push(
-        onSnapshot(
-          doc(db, 'memberStatus', safeMemId),
-          (snap) => {
-            if (!snap.exists()) return;
-            const data = snap.data() as Record<string, unknown>;
-            const nextStatus = data.status;
-            if (
-              nextStatus === 'Aktif' ||
-              nextStatus === 'Onaylandı' ||
-              nextStatus === 'Onay Bekliyor'
-            ) {
-              setSession((prev) =>
-                prev && prev.status !== nextStatus ? { ...prev, status: nextStatus } : prev
-              );
-              setMembers((prev) =>
-                prev.map((m) =>
-                  m.id === session.memberId && m.status !== nextStatus
-                    ? { ...m, status: nextStatus }
-                    : m
-                )
-              );
-            }
-          },
-          (err) =>
-            handleFirestoreError(err, OperationType.GET, `memberStatus/${safeMemId}`, {
-              rethrow: false,
-            })
-        )
-      );
-    }
+    const memberId = session?.memberId;
+    if (!memberId || session?.role === 'admin') return;
 
-    if (session?.authKey) {
-      const authKey = session.authKey;
-      unsubs.push(
-        onSnapshot(
-          doc(db, 'memberAuth', authKey),
-          (snap) => {
-            if (!snap.exists()) return;
-            const data = snap.data() as Record<string, unknown>;
-            if (Array.isArray(data.readAnnouncementIds)) {
-              const ids = data.readAnnouncementIds.map(String);
-              setReadAnnouncementIds((prev) => {
-                if (prev.length === ids.length && prev.every((v, i) => v === ids[i])) return prev;
-                return ids;
-              });
-            }
-          },
-          (err) =>
-            handleFirestoreError(err, OperationType.GET, `memberAuth/${authKey}`, {
-              rethrow: false,
-            })
-        )
+    let cancelled = false;
+    const pollStatus = async () => {
+      if (cancelled) return;
+      const nextStatus = await fetchMemberStatus(memberId);
+      if (cancelled || !nextStatus) return;
+      setSession((prev) =>
+        prev && prev.status !== nextStatus ? { ...prev, status: nextStatus } : prev
       );
+      setMembers((prev) =>
+        prev.map((m) => (m.id === memberId && m.status !== nextStatus ? { ...m, status: nextStatus } : m))
+      );
+    };
 
-      if (!isFirebaseAdmin) {
-        unsubs.push(
-          onSnapshot(
-            collection(db, 'memberAuth', authKey, 'orders'),
-            (snap) => {
-              if (!snap.empty) {
-                setOrders(snap.docs.map((d) => d.data() as OrderRecord));
-              }
-            },
-            (err) =>
-              handleFirestoreError(err, OperationType.LIST, `memberAuth/${authKey}/orders`, {
-                rethrow: false,
-              })
-          )
-        );
+    void pollStatus();
+    const intervalMs = session.status === 'Onay Bekliyor' ? 5000 : 15000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void pollStatus();
       }
-    }
+    }, intervalMs);
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void pollStatus();
+      }
+    };
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
-      unsubs.forEach((u) => u());
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [session?.memberId, session?.authKey, isFirebaseAdmin]);
+  }, [session?.memberId, session?.role, session?.status]);
 
   useEffect(() => {
     try {
@@ -1037,33 +1024,22 @@ export default function App() {
   }, [reports]);
 
   const handleUpdatePassword = useCallback(
-    (currentPass: string, newPass: string): { ok: boolean; message: string } => {
+    async (currentPass: string, newPass: string): Promise<{ ok: boolean; message: string }> => {
       if (!session) return { ok: false, message: 'Aktif oturum bulunamadı.' };
-      const sDigits = session.phone.replace(/\D/g, '');
-      const matchedMember = members.find(
-        (m) =>
-          (sDigits && m.phone.replace(/\D/g, '') === sDigits) ||
-          m.fullName.toLowerCase() === session.fullName.toLowerCase()
-      );
-      const expectedPass =
-        matchedMember?.password || (session.role === 'admin' ? 'sihli2026' : '123456');
-      const isValidCurrent =
-        currentPass === expectedPass || (session.role === 'admin' && currentPass === 'sihli2026');
-      if (!isValidCurrent) {
-        return { ok: false, message: 'Mevcut şifreniz hatalı. Lütfen kontrol edin.' };
+      if (newPass.trim().length < 6) {
+        return { ok: false, message: 'Yeni şifre en az 6 karakter olmalıdır.' };
       }
-      if (newPass.trim().length < 4) {
-        return { ok: false, message: 'Yeni şifre en az 4 karakter olmalıdır.' };
+      const res = await updateMemberPasswordRemote(currentPass, newPass);
+      if (!res.ok) {
+        return { ok: false, message: res.message };
       }
-      if (matchedMember) {
-        setMembers((prev) =>
-          prev.map((m) => (m.id === matchedMember.id ? { ...m, password: newPass } : m))
-        );
+      if (res.authKey) {
+        setSession((prev) => (prev ? { ...prev, authKey: res.authKey } : prev));
       }
-      showToast('Şifreniz başarıyla güncellendi.');
-      return { ok: true, message: 'Şifreniz başarıyla güncellendi.' };
+      showToast(res.message);
+      return { ok: true, message: res.message };
     },
-    [members, session, showToast]
+    [session, showToast]
   );
 
   const handleDeleteAccount = useCallback(() => {
@@ -1078,6 +1054,7 @@ export default function App() {
           )
       )
     );
+    void deleteMemberAccountRemote();
     handleLogout();
     showToast('Hesabınız ve kişisel profil kaydınız kalıcı olarak silindi.');
   }, [handleLogout, session, showToast]);
@@ -2031,7 +2008,7 @@ export default function App() {
             : c
         )
       );
-      if (target && isFirebaseAdmin) {
+      if (target && effectiveAdmin) {
         void saveCollectionDoc('contactMessages', msgId, {
           ...(target as unknown as Record<string, unknown>),
           status: nextStatus,
@@ -2058,7 +2035,7 @@ export default function App() {
           : 'Yanıtınız yönetime iletildi.'
       );
     },
-    [buildReplyEntry, contactMessages, isFirebaseAdmin, showToast]
+    [buildReplyEntry, contactMessages, effectiveAdmin, showToast]
   );
 
   const handleReplyAidRequest = useCallback(
@@ -2071,7 +2048,7 @@ export default function App() {
       setAidRequests((prev) =>
         prev.map((r) => (r.id === reqId ? { ...r, replies: nextReplies } : r))
       );
-      if (target && isFirebaseAdmin) {
+      if (target && effectiveAdmin) {
         void saveCollectionDoc('aidRequests', reqId, {
           ...(target as unknown as Record<string, unknown>),
           replies: nextReplies,
@@ -2097,7 +2074,7 @@ export default function App() {
           : 'Yanıtınız yönetime iletildi.'
       );
     },
-    [aidRequests, buildReplyEntry, isFirebaseAdmin, showToast]
+    [aidRequests, buildReplyEntry, effectiveAdmin, showToast]
   );
 
   const handleReplyVolunteer = useCallback(
@@ -2110,7 +2087,7 @@ export default function App() {
       setVolunteers((prev) =>
         prev.map((v) => (v.id === volId ? { ...v, replies: nextReplies } : v))
       );
-      if (target && isFirebaseAdmin) {
+      if (target && effectiveAdmin) {
         void saveCollectionDoc('volunteers', volId, {
           ...(target as unknown as Record<string, unknown>),
           replies: nextReplies,
@@ -2136,7 +2113,7 @@ export default function App() {
           : 'Yanıtınız yönetime iletildi.'
       );
     },
-    [buildReplyEntry, isFirebaseAdmin, showToast, volunteers]
+    [buildReplyEntry, effectiveAdmin, showToast, volunteers]
   );
 
   const handleReplyJobApplication = useCallback(
@@ -2149,7 +2126,7 @@ export default function App() {
       setJobApplications((prev) =>
         prev.map((j) => (j.id === appId ? { ...j, replies: nextReplies } : j))
       );
-      if (target && isFirebaseAdmin) {
+      if (target && effectiveAdmin) {
         void saveCollectionDoc('jobApplications', appId, {
           ...(target as unknown as Record<string, unknown>),
           replies: nextReplies,
@@ -2175,7 +2152,7 @@ export default function App() {
           : 'Yanıtınız yönetime iletildi.'
       );
     },
-    [buildReplyEntry, isFirebaseAdmin, jobApplications, showToast]
+    [buildReplyEntry, effectiveAdmin, jobApplications, showToast]
   );
 
   const handleReplyAnnouncement = useCallback(

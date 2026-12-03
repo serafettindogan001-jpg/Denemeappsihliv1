@@ -1,0 +1,1388 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { and, asc, desc, eq } from 'drizzle-orm';
+import { db } from './src/db/index.ts';
+import {
+  announcements,
+  collectionItems,
+  lugatEntries,
+  members,
+  notifications,
+  orders,
+  posts,
+  products,
+} from './src/db/schema.ts';
+import { getUsers } from './src/db/users.ts';
+import { ensureSeededDatabase } from './src/db/seed.ts';
+import {
+  computeAuthKey,
+  computePasswordHash,
+  computePhoneKey,
+  sha256Hex,
+} from './src/db/crypto.ts';
+import {
+  requireAdmin,
+  requireAuth,
+  requireSession,
+  signSessionToken,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
+
+const ADMIN_PASS_DIGEST =
+  '8faa021612f3e5697220b208409b87b91527c8fb55876877eacf11abd5c75da9';
+
+const PUBLIC_COLLECTIONS = new Set([
+  'promoSlides',
+  'adBanners',
+  'busSchedules',
+  'dolmusStops',
+  'boardMembers',
+  'importantPhones',
+  'cultureStories',
+  'galleryPhotos',
+]);
+
+const SUBMISSION_COLLECTIONS = new Set([
+  'eventApplications',
+  'jobApplications',
+  'contactMessages',
+  'aidRequests',
+  'volunteers',
+  'reports',
+]);
+
+const ADMIN_COLLECTIONS = new Set([
+  ...PUBLIC_COLLECTIONS,
+  ...SUBMISSION_COLLECTIONS,
+  'scheduledNotifications',
+]);
+
+function sanitizeId(raw: unknown, prefix = 'item'): string {
+  const str = typeof raw === 'string' ? raw : '';
+  const cleaned = str.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 120);
+  return cleaned || `${prefix}-${Date.now()}`;
+}
+
+function serializeMemberSafe(row: typeof members.$inferSelect) {
+  return {
+    id: row.id,
+    fullName: row.fullName,
+    firstName: row.firstName || undefined,
+    lastName: row.lastName || undefined,
+    phone: row.phone,
+    authKey: row.authKey,
+    phoneKey: row.phoneKey,
+    neighborhood: row.neighborhood,
+    villageAddress: row.villageAddress || undefined,
+    adanaAddress: row.adanaAddress || undefined,
+    role: row.role as 'Üye' | 'Yönetici',
+    status: row.status as 'Aktif' | 'Onaylandı' | 'Onay Bekliyor',
+    joinedDate: row.joinedDate,
+    avatar: row.avatar || undefined,
+    readAnnouncementIds: Array.isArray(row.readAnnouncementIds)
+      ? row.readAnnouncementIds
+      : [],
+  };
+}
+
+function serializeAnnouncement(row: typeof announcements.$inferSelect) {
+  return {
+    ...(row.data || {}),
+    id: row.id,
+    category: row.category,
+    title: row.title,
+    summary: row.summary,
+    description: row.description,
+    dateLabel: row.dateLabel,
+    timeLabel: row.timeLabel || undefined,
+    location: row.location,
+    approvalStatus: row.approvalStatus,
+    published: row.published,
+    submittedBy: row.submittedBy || undefined,
+    createdAt: row.createdAtLabel,
+    createdTimestamp: row.createdTimestamp || undefined,
+  };
+}
+
+function serializeProduct(row: typeof products.$inferSelect) {
+  return {
+    id: row.id,
+    name: row.name,
+    category: row.category,
+    price: row.price,
+    description: row.description,
+    image: row.image || undefined,
+    accentTone: row.accentTone,
+    inStock: row.inStock,
+    sizes: row.sizes || undefined,
+  };
+}
+
+function serializeOrder(row: typeof orders.$inferSelect) {
+  return {
+    id: row.id,
+    customerName: row.customerName,
+    customerPhone: row.customerPhone || undefined,
+    ownerAuthKey: row.ownerAuthKey || undefined,
+    itemsSummary: row.itemsSummary,
+    totalAmount: row.totalAmount,
+    paymentMethod: row.paymentMethod,
+    paymentVerified: row.paymentVerified,
+    transferReference: row.transferReference || undefined,
+    deliveryLocation: row.deliveryLocation,
+    status: row.status,
+    date: row.dateLabel,
+  };
+}
+
+function serializePost(row: typeof posts.$inferSelect) {
+  return {
+    id: row.id,
+    authorName: row.authorName,
+    authorLocation: row.authorLocation,
+    authorAvatar: row.authorAvatar || undefined,
+    content: row.content,
+    image: row.image || undefined,
+    createdAt: row.createdAtLabel,
+    likes: row.likes,
+    likedByMe: false,
+    comments: Array.isArray(row.comments) ? row.comments : [],
+    approvalStatus: row.approvalStatus,
+  };
+}
+
+function serializeNotification(row: typeof notifications.$inferSelect) {
+  return {
+    id: row.id,
+    title: row.title,
+    detail: row.detail,
+    timeLabel: row.timeLabel,
+    read: row.read,
+    targetTab: row.targetTab,
+    recipientMemberId: row.recipientMemberId || undefined,
+    recipientPhone: row.recipientPhone || undefined,
+    isBroadcast: row.isBroadcast,
+  };
+}
+
+function sortLugatEntries(rows: Array<typeof lugatEntries.$inferSelect>) {
+  return [...rows]
+    .sort((a, b) => {
+      const aMatch = /^lug-pdf-(\d+)$/.exec(a.id);
+      const bMatch = /^lug-pdf-(\d+)$/.exec(b.id);
+      if (aMatch && bMatch) return Number(aMatch[1]) - Number(bMatch[1]);
+      if (aMatch) return -1;
+      if (bMatch) return 1;
+      return a.sortOrder - b.sortOrder;
+    })
+    .map((r) => ({
+      id: r.id,
+      word: r.word,
+      meaning: r.meaning,
+      example: r.example,
+      contributor: r.contributor || 'Yönetici',
+      approvalStatus: r.approvalStatus,
+    }));
+}
+
+async function startServer() {
+  const app = express();
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (
+      origin &&
+      (origin === 'https://localhost' ||
+        origin === 'http://localhost' ||
+        origin === 'capacitor://localhost' ||
+        origin.includes('.run.app'))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
+  });
+  app.use(express.json({ limit: '5mb' }));
+
+  app.get('/api/users', requireAuth, async (_req: AuthRequest, res) => {
+    try {
+      const allUsers = await getUsers();
+      res.json(allUsers);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Kullanıcı listesi alınamadı.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/auth/google-session', requireAuth, async (req: AuthRequest, res) => {
+    res.json({
+      ok: true,
+      uid: req.user?.uid,
+      email: req.user?.email,
+      isAdmin: Boolean(req.isAdminUser),
+    });
+  });
+
+  app.post('/api/auth/admin-login', async (req, res) => {
+    try {
+      await ensureSeededDatabase();
+      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+      const passDigest = sha256Hex(`sihli-admin-v1:${password}`);
+      if (email !== 'yonetici@sihli.org' || passDigest !== ADMIN_PASS_DIGEST) {
+        return res.status(401).json({
+          ok: false,
+          error: 'Yönetici bilgileri hatalı. Lütfen kontrol edip tekrar deneyin.',
+        });
+      }
+
+      const token = signSessionToken({
+        memberId: 'mem-1',
+        authKey: 'admin-local',
+        phoneKey: 'admin-local',
+        role: 'admin',
+      });
+
+      return res.json({
+        ok: true,
+        token,
+        session: {
+          role: 'admin',
+          fullName: 'Mehmet Yılmaz',
+          firstName: 'Mehmet',
+          lastName: 'Yılmaz',
+          phone: '0532 555 12 34',
+          neighborhood: 'Yukarı Mahalle',
+          villageAddress: 'Şıhlı Köyü, Yukarı Mahalle No: 12',
+          adanaAddress: 'Akçatur Cad. No: 8, Seyhan / Adana',
+          status: 'Aktif',
+        },
+      });
+    } catch (error) {
+      console.error('Admin login failed:', error);
+      return res.status(500).json({ ok: false, error: 'Yönetici girişi sırasında hata oluştu.' });
+    }
+  });
+
+  app.post('/api/auth/member-register', async (req, res) => {
+    try {
+      await ensureSeededDatabase();
+      const body = req.body || {};
+      const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+      const password = typeof body.password === 'string' ? body.password.trim() : '';
+      const firstName = typeof body.firstName === 'string' ? body.firstName.trim() : '';
+      const lastName = typeof body.lastName === 'string' ? body.lastName.trim() : '';
+      const fullName =
+        typeof body.fullName === 'string' && body.fullName.trim()
+          ? body.fullName.trim()
+          : `${firstName} ${lastName}`.trim();
+      const villageAddress =
+        typeof body.villageAddress === 'string' ? body.villageAddress.trim() : '';
+      const adanaAddress =
+        typeof body.adanaAddress === 'string' ? body.adanaAddress.trim() : '';
+      const joinedDate =
+        typeof body.joinedDate === 'string' && body.joinedDate.trim()
+          ? body.joinedDate.trim()
+          : new Date().toLocaleDateString('tr-TR');
+      const rawAvatar = typeof body.avatar === 'string' ? body.avatar.trim() : '';
+      const avatar = rawAvatar && rawAvatar.length <= 260000 ? rawAvatar : null;
+
+      if (!fullName || !phone || password.length < 6) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Ad soyad, geçerli telefon ve en az 6 haneli şifre gereklidir.',
+        });
+      }
+
+      const phoneKey = computePhoneKey(phone);
+      const existing = await db
+        .select({ id: members.id })
+        .from(members)
+        .where(eq(members.phoneKey, phoneKey));
+
+      if (existing.length > 0) {
+        return res.status(409).json({
+          ok: false,
+          error:
+            'Bu telefon numarası zaten kayıtlı. "Üye Girişi" sekmesinden giriş yapabilirsiniz.',
+        });
+      }
+
+      const memberId = sanitizeId(body.id, 'mem');
+      const authKey = computeAuthKey(phone, password);
+      const passwordHash = computePasswordHash(phone, password);
+
+      const [inserted] = await db
+        .insert(members)
+        .values({
+          id: memberId,
+          fullName,
+          firstName: firstName || null,
+          lastName: lastName || null,
+          phone,
+          phoneKey,
+          authKey,
+          passwordHash,
+          neighborhood: villageAddress || 'Şıhlı',
+          villageAddress: villageAddress || null,
+          adanaAddress: adanaAddress || null,
+          role: 'Üye',
+          status: 'Onay Bekliyor',
+          joinedDate,
+          avatar,
+          readAnnouncementIds: [],
+        })
+        .returning();
+
+      const token = signSessionToken({
+        memberId: inserted.id,
+        authKey: inserted.authKey,
+        phoneKey: inserted.phoneKey,
+        role: 'member',
+      });
+
+      const safeMember = serializeMemberSafe(inserted);
+      return res.json({
+        ok: true,
+        token,
+        member: safeMember,
+        session: {
+          role: 'member' as const,
+          fullName: safeMember.fullName,
+          firstName: safeMember.firstName,
+          lastName: safeMember.lastName,
+          phone: safeMember.phone,
+          neighborhood: safeMember.neighborhood,
+          villageAddress: safeMember.villageAddress,
+          adanaAddress: safeMember.adanaAddress,
+          status: safeMember.status,
+          avatar: safeMember.avatar,
+          memberId: safeMember.id,
+          authKey: safeMember.authKey,
+          phoneKey: safeMember.phoneKey,
+        },
+      });
+    } catch (error) {
+      console.error('Member register failed:', error);
+      return res.status(500).json({
+        ok: false,
+        error: 'Üyelik kaydı oluşturulamadı. Lütfen tekrar deneyin.',
+      });
+    }
+  });
+
+  app.post('/api/auth/member-login', async (req, res) => {
+    try {
+      await ensureSeededDatabase();
+      const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+
+      if (!phone || !password) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Telefon numarası ve şifre gereklidir.',
+        });
+      }
+
+      const phoneKey = computePhoneKey(phone);
+      const enteredHash = computePasswordHash(phone, password);
+      const [found] = await db
+        .select()
+        .from(members)
+        .where(eq(members.phoneKey, phoneKey));
+
+      if (!found) {
+        return res.status(404).json({
+          ok: false,
+          foundPhoneButWrongPassword: false,
+          error:
+            'Bu numara ile kayıtlı üyelik bulunamadı. Lütfen "Üye Ol" sekmesinden kayıt oluşturun.',
+        });
+      }
+
+      if (found.passwordHash !== enteredHash) {
+        return res.status(401).json({
+          ok: false,
+          foundPhoneButWrongPassword: true,
+          error: 'Girdiğiniz şifre hatalı. Lütfen kontrol edip tekrar deneyin.',
+        });
+      }
+
+      const role = found.role === 'Yönetici' ? 'admin' : 'member';
+      const token = signSessionToken({
+        memberId: found.id,
+        authKey: found.authKey,
+        phoneKey: found.phoneKey,
+        role,
+      });
+
+      return res.json({
+        ok: true,
+        token,
+        readAnnouncementIds: Array.isArray(found.readAnnouncementIds)
+          ? found.readAnnouncementIds
+          : [],
+        session: {
+          role,
+          fullName: found.fullName,
+          firstName: found.firstName || undefined,
+          lastName: found.lastName || undefined,
+          phone: found.phone,
+          neighborhood: found.neighborhood,
+          villageAddress: found.villageAddress || undefined,
+          adanaAddress: found.adanaAddress || undefined,
+          status: found.status as 'Aktif' | 'Onaylandı' | 'Onay Bekliyor',
+          avatar: found.avatar || undefined,
+          memberId: found.id,
+          authKey: found.authKey,
+          phoneKey: found.phoneKey,
+        },
+      });
+    } catch (error) {
+      console.error('Member login failed:', error);
+      return res.status(500).json({
+        ok: false,
+        error: 'Veritabanı bağlantısı sırasında bir hata oluştu. Lütfen tekrar deneyin.',
+      });
+    }
+  });
+
+  app.get('/api/member/status/:memberId', async (req, res) => {
+    try {
+      await ensureSeededDatabase();
+      const memberId = sanitizeId(req.params.memberId, 'mem');
+      const [found] = await db
+        .select({ id: members.id, status: members.status, role: members.role })
+        .from(members)
+        .where(eq(members.id, memberId));
+
+      if (!found) {
+        return res.status(404).json({ error: 'Üye bulunamadı.' });
+      }
+      return res.json({ memberId: found.id, status: found.status, role: found.role });
+    } catch (error) {
+      console.error('Status check failed:', error);
+      return res.status(500).json({ error: 'Durum sorgulanamadı.' });
+    }
+  });
+
+  app.get('/api/public/bootstrap', async (_req, res) => {
+    try {
+      await ensureSeededDatabase();
+
+      const [
+        annRows,
+        postRows,
+        prodRows,
+        lugatRows,
+        notifRows,
+        collRows,
+      ] = await Promise.all([
+        db
+          .select()
+          .from(announcements)
+          .where(
+            and(
+              eq(announcements.published, true),
+              eq(announcements.approvalStatus, 'approved')
+            )
+          ),
+        db.select().from(posts).where(eq(posts.approvalStatus, 'approved')),
+        db.select().from(products).where(eq(products.isPublic, true)),
+        db
+          .select()
+          .from(lugatEntries)
+          .where(eq(lugatEntries.approvalStatus, 'approved'))
+          .orderBy(asc(lugatEntries.sortOrder)),
+        db
+          .select()
+          .from(notifications)
+          .where(eq(notifications.isBroadcast, true))
+          .orderBy(desc(notifications.createdAt)),
+        db.select().from(collectionItems).where(eq(collectionItems.isPublic, true)),
+      ]);
+
+      const grouped: Record<string, Record<string, unknown>[]> = {};
+      const settings: Record<string, Record<string, unknown>> = {};
+
+      for (const item of collRows) {
+        if (item.collection === 'appSettings') {
+          settings[item.docId] = item.data;
+          continue;
+        }
+        if (
+          item.collection === 'galleryPhotos' &&
+          item.approvalStatus &&
+          item.approvalStatus !== 'approved'
+        ) {
+          continue;
+        }
+        if (
+          item.collection === 'promoSlides' &&
+          item.data &&
+          item.data.published === false
+        ) {
+          continue;
+        }
+        if (!grouped[item.collection]) grouped[item.collection] = [];
+        grouped[item.collection].push(item.data);
+      }
+
+      return res.json({
+        announcements: annRows.map(serializeAnnouncement),
+        posts: postRows.map(serializePost),
+        products: prodRows.map(serializeProduct),
+        lugatEntries: sortLugatEntries(lugatRows),
+        notifications: notifRows.map(serializeNotification),
+        promoSlides: grouped.promoSlides || [],
+        adBanners: grouped.adBanners || [],
+        busSchedules: grouped.busSchedules || [],
+        dolmusStops: grouped.dolmusStops || [],
+        boardMembers: grouped.boardMembers || [],
+        importantPhones: grouped.importantPhones || [],
+        cultureStories: grouped.cultureStories || [],
+        galleryPhotos: grouped.galleryPhotos || [],
+        settings,
+      });
+    } catch (error) {
+      console.error('Public bootstrap failed:', error);
+      return res.status(500).json({ error: 'Veriler yüklenemedi.' });
+    }
+  });
+
+  app.get('/api/member/bootstrap', requireSession, async (req: AuthRequest, res) => {
+    try {
+      await ensureSeededDatabase();
+      const authKey = req.memberAuth?.authKey;
+      const memberId = req.memberAuth?.memberId;
+
+      if (!authKey || !memberId) {
+        return res.json({ member: null, orders: [], notifications: [] });
+      }
+
+      const [memberRow] = await db
+        .select()
+        .from(members)
+        .where(eq(members.id, memberId));
+
+      const ownOrders = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.ownerAuthKey, authKey));
+
+      const allNotifs = await db
+        .select()
+        .from(notifications)
+        .orderBy(desc(notifications.createdAt));
+
+      const memberDigits = (memberRow?.phone || '').replace(/\D/g, '');
+      const visibleNotifs = allNotifs.filter((n) => {
+        if (n.targetTab === 'dashboard' && !req.isAdminUser) return false;
+        if (n.isBroadcast) return true;
+        if (n.recipientMemberId && n.recipientMemberId === memberId) return true;
+        const nDigits = (n.recipientPhone || '').replace(/\D/g, '');
+        if (nDigits && memberDigits && nDigits === memberDigits) return true;
+        return false;
+      });
+
+      const ownCollectionRows = await db
+        .select()
+        .from(collectionItems)
+        .where(eq(collectionItems.ownerAuthKey, authKey));
+
+      const ownCollections: Record<string, Record<string, unknown>[]> = {};
+      for (const row of ownCollectionRows) {
+        if (!ownCollections[row.collection]) ownCollections[row.collection] = [];
+        ownCollections[row.collection].push(row.data);
+      }
+
+      return res.json({
+        member: memberRow ? serializeMemberSafe(memberRow) : null,
+        orders: ownOrders.map(serializeOrder),
+        notifications: visibleNotifs.map(serializeNotification),
+        ownCollections,
+      });
+    } catch (error) {
+      console.error('Member bootstrap failed:', error);
+      return res.status(500).json({ error: 'Üye verileri alınamadı.' });
+    }
+  });
+
+  app.put('/api/member/read-announcements', requireSession, async (req: AuthRequest, res) => {
+    try {
+      const memberId = req.memberAuth?.memberId;
+      if (!memberId) return res.json({ ok: true });
+      const readIds = Array.isArray(req.body?.readIds)
+        ? req.body.readIds.map(String).slice(0, 500)
+        : [];
+      await db
+        .update(members)
+        .set({ readAnnouncementIds: readIds, updatedAt: new Date() })
+        .where(eq(members.id, memberId));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Update read announcements failed:', error);
+      return res.status(500).json({ error: 'Okundu bilgisi güncellenemedi.' });
+    }
+  });
+
+  app.put('/api/member/profile', requireSession, async (req: AuthRequest, res) => {
+    try {
+      const memberId = req.memberAuth?.memberId;
+      if (!memberId) return res.status(400).json({ error: 'Üye kimliği bulunamadı.' });
+
+      const body = req.body || {};
+      const updates: Partial<typeof members.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+      if (typeof body.fullName === 'string' && body.fullName.trim()) {
+        updates.fullName = body.fullName.trim();
+      }
+      if (typeof body.phone === 'string' && body.phone.trim()) {
+        updates.phone = body.phone.trim();
+        updates.phoneKey = computePhoneKey(body.phone.trim());
+      }
+      if (typeof body.neighborhood === 'string') updates.neighborhood = body.neighborhood;
+      if (typeof body.villageAddress === 'string') updates.villageAddress = body.villageAddress;
+      if (typeof body.adanaAddress === 'string') updates.adanaAddress = body.adanaAddress;
+      if (typeof body.avatar === 'string' && body.avatar.length <= 260000) {
+        updates.avatar = body.avatar;
+      }
+
+      const [updated] = await db
+        .update(members)
+        .set(updates)
+        .where(eq(members.id, memberId))
+        .returning();
+
+      return res.json({ ok: true, member: updated ? serializeMemberSafe(updated) : null });
+    } catch (error) {
+      console.error('Update member profile failed:', error);
+      return res.status(500).json({ error: 'Profil güncellenemedi.' });
+    }
+  });
+
+  app.put('/api/member/password', requireSession, async (req: AuthRequest, res) => {
+    try {
+      const memberId = req.memberAuth?.memberId;
+      if (!memberId) return res.status(400).json({ error: 'Üye kimliği bulunamadı.' });
+      const currentPass = typeof req.body?.currentPass === 'string' ? req.body.currentPass.trim() : '';
+      const newPass = typeof req.body?.newPass === 'string' ? req.body.newPass.trim() : '';
+      if (newPass.length < 4) {
+        return res.status(400).json({ ok: false, message: 'Yeni şifre en az 4 karakter olmalıdır.' });
+      }
+      const [found] = await db.select().from(members).where(eq(members.id, memberId));
+      if (!found) {
+        return res.status(404).json({ ok: false, message: 'Üye kaydı bulunamadı.' });
+      }
+      const currentHash = computePasswordHash(found.phone, currentPass);
+      if (found.passwordHash !== currentHash) {
+        return res.status(401).json({
+          ok: false,
+          message: 'Mevcut şifreniz hatalı. Lütfen kontrol edin.',
+        });
+      }
+      const nextPasswordHash = computePasswordHash(found.phone, newPass);
+      const nextAuthKey = computeAuthKey(found.phone, newPass);
+      await db
+        .update(members)
+        .set({ passwordHash: nextPasswordHash, authKey: nextAuthKey, updatedAt: new Date() })
+        .where(eq(members.id, memberId));
+
+      const token = signSessionToken({
+        memberId: found.id,
+        authKey: nextAuthKey,
+        phoneKey: found.phoneKey,
+        role: found.role === 'Yönetici' ? 'admin' : 'member',
+      });
+      return res.json({ ok: true, token, authKey: nextAuthKey, message: 'Şifreniz başarıyla güncellendi.' });
+    } catch (error) {
+      console.error('Password update failed:', error);
+      return res.status(500).json({ ok: false, message: 'Şifre güncellenemedi.' });
+    }
+  });
+
+  app.delete('/api/member/account', requireSession, async (req: AuthRequest, res) => {
+    try {
+      const memberId = req.memberAuth?.memberId;
+      if (memberId && memberId !== 'mem-1') {
+        await db.delete(members).where(eq(members.id, memberId));
+      }
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Account deletion failed:', error);
+      return res.status(500).json({ error: 'Hesap silinemedi.' });
+    }
+  });
+
+  // Member community & submission endpoints
+  app.post('/api/orders', requireSession, async (req: AuthRequest, res) => {
+    try {
+      const body = req.body || {};
+      const orderId = sanitizeId(body.id, 'ORD');
+      const [saved] = await db
+        .insert(orders)
+        .values({
+          id: orderId,
+          customerName: String(body.customerName || 'Üye'),
+          customerPhone: body.customerPhone ? String(body.customerPhone) : null,
+          ownerAuthKey: req.memberAuth?.authKey || null,
+          itemsSummary: String(body.itemsSummary || ''),
+          totalAmount: Number(body.totalAmount) || 0,
+          paymentMethod: String(body.paymentMethod || 'Elden Nakit Ödeme'),
+          paymentVerified: Boolean(body.paymentVerified),
+          transferReference: body.transferReference ? String(body.transferReference) : null,
+          deliveryLocation: String(body.deliveryLocation || ''),
+          status: String(body.status || 'Onaylandı & Hazırlanıyor'),
+          dateLabel: String(body.date || new Date().toLocaleDateString('tr-TR')),
+        })
+        .onConflictDoUpdate({
+          target: orders.id,
+          set: {
+            status: String(body.status || 'Onaylandı & Hazırlanıyor'),
+            paymentVerified: Boolean(body.paymentVerified),
+          },
+        })
+        .returning();
+      return res.json({ ok: true, order: serializeOrder(saved) });
+    } catch (error) {
+      console.error('Save order failed:', error);
+      return res.status(500).json({ error: 'Sipariş kaydedilemedi.' });
+    }
+  });
+
+  app.post('/api/posts', requireSession, async (req: AuthRequest, res) => {
+    try {
+      const body = req.body || {};
+      const id = sanitizeId(body.id, 'post');
+      const approvalStatus = req.isAdminUser ? 'approved' : 'pending';
+      const [saved] = await db
+        .insert(posts)
+        .values({
+          id,
+          authorName: String(body.authorName || 'Üye'),
+          authorLocation: String(body.authorLocation || 'Şıhlı'),
+          authorAvatar: body.authorAvatar ? String(body.authorAvatar) : null,
+          content: String(body.content || ''),
+          image: body.image ? String(body.image) : null,
+          createdAtLabel: String(body.createdAt || 'Şimdi'),
+          likes: 0,
+          comments: [],
+          approvalStatus,
+        })
+        .returning();
+      return res.json({ ok: true, post: serializePost(saved) });
+    } catch (error) {
+      console.error('Create post failed:', error);
+      return res.status(500).json({ error: 'Paylaşım kaydedilemedi.' });
+    }
+  });
+
+  app.put('/api/posts/:id/likes', requireSession, async (req, res) => {
+    try {
+      const postId = sanitizeId(req.params.id, 'post');
+      const likes = Math.max(0, Number(req.body?.likes) || 0);
+      await db.update(posts).set({ likes }).where(eq(posts.id, postId));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Update post likes failed:', error);
+      return res.status(500).json({ error: 'Beğeni güncellenemedi.' });
+    }
+  });
+
+  app.put('/api/posts/:id/comments', requireSession, async (req, res) => {
+    try {
+      const postId = sanitizeId(req.params.id, 'post');
+      const comments = Array.isArray(req.body?.comments) ? req.body.comments : [];
+      await db.update(posts).set({ comments }).where(eq(posts.id, postId));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Update post comments failed:', error);
+      return res.status(500).json({ error: 'Yorum güncellenemedi.' });
+    }
+  });
+
+  app.post('/api/submissions/announcement', requireSession, async (req: AuthRequest, res) => {
+    try {
+      const body = req.body || {};
+      const id = sanitizeId(body.id, 'ann');
+      const isAdmin = Boolean(req.isAdminUser);
+      const approvalStatus = isAdmin && body.approvalStatus === 'approved' ? 'approved' : 'pending';
+      const published = isAdmin ? Boolean(body.published) : false;
+      const [saved] = await db
+        .insert(announcements)
+        .values({
+          id,
+          category: String(body.category || 'dugun'),
+          title: String(body.title || ''),
+          summary: String(body.summary || ''),
+          description: String(body.description || ''),
+          dateLabel: String(body.dateLabel || ''),
+          timeLabel: body.timeLabel ? String(body.timeLabel) : null,
+          location: String(body.location || ''),
+          approvalStatus,
+          published,
+          submittedBy: body.submittedBy ? String(body.submittedBy) : null,
+          createdAtLabel: String(body.createdAt || 'Şimdi'),
+          createdTimestamp: Number(body.createdTimestamp) || Date.now(),
+          data: { ...body, id, approvalStatus, published },
+        })
+        .returning();
+      return res.json({ ok: true, announcement: serializeAnnouncement(saved) });
+    } catch (error) {
+      console.error('Create announcement submission failed:', error);
+      return res.status(500).json({ error: 'Başvuru kaydedilemedi.' });
+    }
+  });
+
+  app.put('/api/announcements/:id/replies', requireSession, async (req, res) => {
+    try {
+      const annId = sanitizeId(req.params.id, 'ann');
+      const replies = Array.isArray(req.body?.replies) ? req.body.replies : [];
+      const [existing] = await db
+        .select()
+        .from(announcements)
+        .where(eq(announcements.id, annId));
+      if (!existing) return res.status(404).json({ error: 'Kayıt bulunamadı.' });
+      await db
+        .update(announcements)
+        .set({ data: { ...(existing.data || {}), replies }, updatedAt: new Date() })
+        .where(eq(announcements.id, annId));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Update announcement replies failed:', error);
+      return res.status(500).json({ error: 'Yanıt kaydedilemedi.' });
+    }
+  });
+
+  app.post('/api/submissions/lugat', requireSession, async (req: AuthRequest, res) => {
+    try {
+      const body = req.body || {};
+      const id = sanitizeId(body.id, 'lug');
+      const approvalStatus = req.isAdminUser ? String(body.approvalStatus || 'approved') : 'pending';
+      await db
+        .insert(lugatEntries)
+        .values({
+          id,
+          sortOrder: 1000,
+          word: String(body.word || ''),
+          meaning: String(body.meaning || ''),
+          example: String(body.example || ''),
+          contributor: body.contributor ? String(body.contributor) : 'Üye',
+          approvalStatus,
+        })
+        .onConflictDoUpdate({
+          target: lugatEntries.id,
+          set: {
+            word: String(body.word || ''),
+            meaning: String(body.meaning || ''),
+            example: String(body.example || ''),
+            contributor: body.contributor ? String(body.contributor) : 'Üye',
+            approvalStatus,
+          },
+        });
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Create lugat submission failed:', error);
+      return res.status(500).json({ error: 'Sözcük önerisi kaydedilemedi.' });
+    }
+  });
+
+  app.post('/api/submissions/gallery', requireSession, async (req: AuthRequest, res) => {
+    try {
+      const body = req.body || {};
+      const docId = sanitizeId(body.id, 'gal');
+      const approvalStatus = req.isAdminUser ? 'approved' : 'pending';
+      await db
+        .insert(collectionItems)
+        .values({
+          collection: 'galleryPhotos',
+          docId,
+          ownerAuthKey: req.memberAuth?.authKey || null,
+          approvalStatus,
+          isPublic: approvalStatus === 'approved',
+          data: { ...body, id: docId, approvalStatus },
+        })
+        .onConflictDoUpdate({
+          target: [collectionItems.collection, collectionItems.docId],
+          set: {
+            approvalStatus,
+            isPublic: approvalStatus === 'approved',
+            data: { ...body, id: docId, approvalStatus },
+            updatedAt: new Date(),
+          },
+        });
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Create gallery submission failed:', error);
+      return res.status(500).json({ error: 'Fotoğraf kaydedilemedi.' });
+    }
+  });
+
+  app.post('/api/submissions/:col', requireSession, async (req: AuthRequest, res) => {
+    try {
+      const col = req.params.col;
+      if (!SUBMISSION_COLLECTIONS.has(col)) {
+        return res.status(400).json({ error: 'Geçersiz koleksiyon.' });
+      }
+      const body = req.body || {};
+      const docId = sanitizeId(body.id, col);
+      await db
+        .insert(collectionItems)
+        .values({
+          collection: col,
+          docId,
+          ownerAuthKey: req.memberAuth?.authKey || null,
+          isPublic: false,
+          data: { ...body, id: docId },
+        })
+        .onConflictDoUpdate({
+          target: [collectionItems.collection, collectionItems.docId],
+          set: {
+            data: { ...body, id: docId },
+            updatedAt: new Date(),
+          },
+        });
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Save submission failed:', error);
+      return res.status(500).json({ error: 'Başvuru kaydedilemedi.' });
+    }
+  });
+
+  // Admin endpoints
+  app.get('/api/admin/bootstrap', requireAdmin, async (_req: AuthRequest, res) => {
+    try {
+      await ensureSeededDatabase();
+      const [
+        memberRows,
+        annRows,
+        postRows,
+        prodRows,
+        orderRows,
+        lugatRows,
+        notifRows,
+        collRows,
+      ] = await Promise.all([
+        db.select().from(members).orderBy(desc(members.createdAt)),
+        db.select().from(announcements),
+        db.select().from(posts).orderBy(desc(posts.createdAt)),
+        db.select().from(products),
+        db.select().from(orders).orderBy(desc(orders.createdAt)),
+        db.select().from(lugatEntries).orderBy(asc(lugatEntries.sortOrder)),
+        db.select().from(notifications).orderBy(desc(notifications.createdAt)),
+        db.select().from(collectionItems),
+      ]);
+
+      const grouped: Record<string, Record<string, unknown>[]> = {};
+      const settings: Record<string, Record<string, unknown>> = {};
+
+      for (const item of collRows) {
+        if (item.collection === 'appSettings') {
+          if (item.docId !== 'seedState') {
+            settings[item.docId] = item.data;
+          }
+          continue;
+        }
+        if (!grouped[item.collection]) grouped[item.collection] = [];
+        grouped[item.collection].push(item.data);
+      }
+
+      return res.json({
+        members: memberRows.map(serializeMemberSafe),
+        announcements: annRows.map(serializeAnnouncement),
+        posts: postRows.map(serializePost),
+        products: prodRows.map(serializeProduct),
+        orders: orderRows.map(serializeOrder),
+        lugatEntries: sortLugatEntries(lugatRows),
+        notifications: notifRows.map(serializeNotification),
+        promoSlides: grouped.promoSlides || [],
+        adBanners: grouped.adBanners || [],
+        busSchedules: grouped.busSchedules || [],
+        dolmusStops: grouped.dolmusStops || [],
+        boardMembers: grouped.boardMembers || [],
+        importantPhones: grouped.importantPhones || [],
+        cultureStories: grouped.cultureStories || [],
+        galleryPhotos: grouped.galleryPhotos || [],
+        eventApplications: grouped.eventApplications || [],
+        jobApplications: grouped.jobApplications || [],
+        contactMessages: grouped.contactMessages || [],
+        aidRequests: grouped.aidRequests || [],
+        volunteers: grouped.volunteers || [],
+        reports: grouped.reports || [],
+        scheduledNotifications: grouped.scheduledNotifications || [],
+        settings,
+      });
+    } catch (error) {
+      console.error('Admin bootstrap failed:', error);
+      return res.status(500).json({ error: 'Yönetici verileri yüklenemedi.' });
+    }
+  });
+
+  app.put('/api/admin/members/:id/status', requireAdmin, async (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id, 'mem');
+      const status = String(req.body?.status || 'Onay Bekliyor');
+      await db
+        .update(members)
+        .set({ status, updatedAt: new Date() })
+        .where(eq(members.id, id));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Update member status failed:', error);
+      return res.status(500).json({ error: 'Üye durumu güncellenemedi.' });
+    }
+  });
+
+  app.put('/api/admin/announcements/:id', requireAdmin, async (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id, 'ann');
+      const body = req.body || {};
+      await db
+        .insert(announcements)
+        .values({
+          id,
+          category: String(body.category || 'etkinlik'),
+          title: String(body.title || ''),
+          summary: String(body.summary || ''),
+          description: String(body.description || ''),
+          dateLabel: String(body.dateLabel || ''),
+          timeLabel: body.timeLabel ? String(body.timeLabel) : null,
+          location: String(body.location || ''),
+          approvalStatus: String(body.approvalStatus || 'approved'),
+          published: Boolean(body.published),
+          submittedBy: body.submittedBy ? String(body.submittedBy) : null,
+          createdAtLabel: String(body.createdAt || 'Şimdi'),
+          createdTimestamp: Number(body.createdTimestamp) || Date.now(),
+          data: { ...body, id },
+        })
+        .onConflictDoUpdate({
+          target: announcements.id,
+          set: {
+            category: String(body.category || 'etkinlik'),
+            title: String(body.title || ''),
+            summary: String(body.summary || ''),
+            description: String(body.description || ''),
+            dateLabel: String(body.dateLabel || ''),
+            timeLabel: body.timeLabel ? String(body.timeLabel) : null,
+            location: String(body.location || ''),
+            approvalStatus: String(body.approvalStatus || 'approved'),
+            published: Boolean(body.published),
+            submittedBy: body.submittedBy ? String(body.submittedBy) : null,
+            createdAtLabel: String(body.createdAt || 'Şimdi'),
+            createdTimestamp: Number(body.createdTimestamp) || Date.now(),
+            data: { ...body, id },
+            updatedAt: new Date(),
+          },
+        });
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Save announcement failed:', error);
+      return res.status(500).json({ error: 'Duyuru kaydedilemedi.' });
+    }
+  });
+
+  app.delete('/api/admin/announcements/:id', requireAdmin, async (req, res) => {
+    try {
+      await db.delete(announcements).where(eq(announcements.id, sanitizeId(req.params.id, 'ann')));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete announcement failed:', error);
+      return res.status(500).json({ error: 'Duyuru silinemedi.' });
+    }
+  });
+
+  app.put('/api/admin/posts/:id', requireAdmin, async (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id, 'post');
+      const body = req.body || {};
+      await db
+        .insert(posts)
+        .values({
+          id,
+          authorName: String(body.authorName || 'Üye'),
+          authorLocation: String(body.authorLocation || 'Şıhlı'),
+          authorAvatar: body.authorAvatar ? String(body.authorAvatar) : null,
+          content: String(body.content || ''),
+          image: body.image ? String(body.image) : null,
+          createdAtLabel: String(body.createdAt || 'Şimdi'),
+          likes: Number(body.likes) || 0,
+          comments: Array.isArray(body.comments) ? body.comments : [],
+          approvalStatus: String(body.approvalStatus || 'approved'),
+        })
+        .onConflictDoUpdate({
+          target: posts.id,
+          set: {
+            content: String(body.content || ''),
+            likes: Number(body.likes) || 0,
+            comments: Array.isArray(body.comments) ? body.comments : [],
+            approvalStatus: String(body.approvalStatus || 'approved'),
+          },
+        });
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Update post failed:', error);
+      return res.status(500).json({ error: 'Paylaşım güncellenemedi.' });
+    }
+  });
+
+  app.delete('/api/admin/posts/:id', requireAdmin, async (req, res) => {
+    try {
+      await db.delete(posts).where(eq(posts.id, sanitizeId(req.params.id, 'post')));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete post failed:', error);
+      return res.status(500).json({ error: 'Paylaşım silinemedi.' });
+    }
+  });
+
+  app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id, 'prod');
+      const body = req.body || {};
+      await db
+        .insert(products)
+        .values({
+          id,
+          name: String(body.name || ''),
+          category: String(body.category || ''),
+          price: Number(body.price) || 0,
+          description: String(body.description || ''),
+          image: body.image ? String(body.image) : null,
+          accentTone: String(body.accentTone || 'bg-[#F0EFEA]'),
+          inStock: body.inStock !== false,
+          sizes: Array.isArray(body.sizes) ? body.sizes.map(String) : null,
+          isPublic: true,
+        })
+        .onConflictDoUpdate({
+          target: products.id,
+          set: {
+            name: String(body.name || ''),
+            category: String(body.category || ''),
+            price: Number(body.price) || 0,
+            description: String(body.description || ''),
+            image: body.image ? String(body.image) : null,
+            accentTone: String(body.accentTone || 'bg-[#F0EFEA]'),
+            inStock: body.inStock !== false,
+            sizes: Array.isArray(body.sizes) ? body.sizes.map(String) : null,
+            isPublic: true,
+          },
+        });
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Save product failed:', error);
+      return res.status(500).json({ error: 'Ürün kaydedilemedi.' });
+    }
+  });
+
+  app.delete('/api/admin/products/:id', requireAdmin, async (req, res) => {
+    try {
+      await db.delete(products).where(eq(products.id, sanitizeId(req.params.id, 'prod')));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete product failed:', error);
+      return res.status(500).json({ error: 'Ürün silinemedi.' });
+    }
+  });
+
+  app.put('/api/admin/orders/:id', requireAdmin, async (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id, 'ORD');
+      const body = req.body || {};
+      await db
+        .update(orders)
+        .set({
+          paymentVerified: Boolean(body.paymentVerified),
+          status: String(body.status || 'Onaylandı & Hazırlanıyor'),
+        })
+        .where(eq(orders.id, id));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Update order failed:', error);
+      return res.status(500).json({ error: 'Sipariş güncellenemedi.' });
+    }
+  });
+
+  app.put('/api/admin/lugat/:id', requireAdmin, async (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id, 'lug');
+      const body = req.body || {};
+      await db
+        .insert(lugatEntries)
+        .values({
+          id,
+          sortOrder: 1000,
+          word: String(body.word || ''),
+          meaning: String(body.meaning || ''),
+          example: String(body.example || ''),
+          contributor: body.contributor ? String(body.contributor) : 'Yönetici',
+          approvalStatus: String(body.approvalStatus || 'approved'),
+        })
+        .onConflictDoUpdate({
+          target: lugatEntries.id,
+          set: {
+            word: String(body.word || ''),
+            meaning: String(body.meaning || ''),
+            example: String(body.example || ''),
+            contributor: body.contributor ? String(body.contributor) : 'Yönetici',
+            approvalStatus: String(body.approvalStatus || 'approved'),
+          },
+        });
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Save lugat entry failed:', error);
+      return res.status(500).json({ error: 'Sözcük kaydedilemedi.' });
+    }
+  });
+
+  app.delete('/api/admin/lugat/:id', requireAdmin, async (req, res) => {
+    try {
+      await db.delete(lugatEntries).where(eq(lugatEntries.id, sanitizeId(req.params.id, 'lug')));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete lugat entry failed:', error);
+      return res.status(500).json({ error: 'Sözcük silinemedi.' });
+    }
+  });
+
+  app.post('/api/admin/notifications', requireAdmin, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const id = sanitizeId(body.id, 'not');
+      await db
+        .insert(notifications)
+        .values({
+          id,
+          title: String(body.title || ''),
+          detail: String(body.detail || ''),
+          timeLabel: String(body.timeLabel || 'Şimdi'),
+          read: Boolean(body.read),
+          targetTab: String(body.targetTab || 'home'),
+          recipientMemberId: body.recipientMemberId ? String(body.recipientMemberId) : null,
+          recipientPhone: body.recipientPhone ? String(body.recipientPhone) : null,
+          isBroadcast: Boolean(body.isBroadcast),
+        })
+        .onConflictDoNothing();
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Save notification failed:', error);
+      return res.status(500).json({ error: 'Bildirim kaydedilemedi.' });
+    }
+  });
+
+  app.put('/api/admin/collection/:col/:docId', requireAdmin, async (req, res) => {
+    try {
+      const col = req.params.col;
+      if (!ADMIN_COLLECTIONS.has(col)) {
+        return res.status(400).json({ error: 'Geçersiz koleksiyon.' });
+      }
+      const docId = sanitizeId(req.params.docId, col);
+      const body = req.body || {};
+      const isPublic = PUBLIC_COLLECTIONS.has(col);
+      const approvalStatus =
+        typeof body.approvalStatus === 'string' ? body.approvalStatus : null;
+
+      await db
+        .insert(collectionItems)
+        .values({
+          collection: col,
+          docId,
+          approvalStatus,
+          isPublic,
+          data: { ...body, id: docId },
+        })
+        .onConflictDoUpdate({
+          target: [collectionItems.collection, collectionItems.docId],
+          set: {
+            approvalStatus,
+            isPublic,
+            data: { ...body, id: docId },
+            updatedAt: new Date(),
+          },
+        });
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Save collection doc failed:', error);
+      return res.status(500).json({ error: 'Kayıt güncellenemedi.' });
+    }
+  });
+
+  app.delete('/api/admin/collection/:col/:docId', requireAdmin, async (req, res) => {
+    try {
+      const col = req.params.col;
+      if (!ADMIN_COLLECTIONS.has(col)) {
+        return res.status(400).json({ error: 'Geçersiz koleksiyon.' });
+      }
+      const docId = sanitizeId(req.params.docId, col);
+      await db
+        .delete(collectionItems)
+        .where(and(eq(collectionItems.collection, col), eq(collectionItems.docId, docId)));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete collection doc failed:', error);
+      return res.status(500).json({ error: 'Kayıt silinemedi.' });
+    }
+  });
+
+  app.put('/api/admin/settings/:settingId', requireAdmin, async (req, res) => {
+    try {
+      const settingId = sanitizeId(req.params.settingId, 'setting');
+      const body = req.body || {};
+      await db
+        .insert(collectionItems)
+        .values({
+          collection: 'appSettings',
+          docId: settingId,
+          isPublic: true,
+          data: body,
+        })
+        .onConflictDoUpdate({
+          target: [collectionItems.collection, collectionItems.docId],
+          set: {
+            isPublic: true,
+            data: body,
+            updatedAt: new Date(),
+          },
+        });
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Update app setting failed:', error);
+      return res.status(500).json({ error: 'Ayar kaydedilemedi.' });
+    }
+  });
+
+  const rootDir = path.dirname(fileURLToPath(import.meta.url));
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(rootDir, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT) || 3000;
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

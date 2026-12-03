@@ -17,13 +17,7 @@ import {
 } from 'lucide-react';
 import type { MemberRecord, UserSession } from '../../types/sihli';
 import { HERO_MOUNTAIN_IMAGE, MEMBER_AVATAR_IMAGE } from '../../data/sihliData';
-import {
-  computeAuthKey,
-  computePasswordHash,
-  computePhoneKey,
-  normalizePhoneDigits,
-  sha256Hex,
-} from '../../firebase';
+import { normalizePhoneDigits } from '../../firebase';
 import {
   loginMemberFromFirestore,
   registerMemberInFirestore,
@@ -34,8 +28,6 @@ import { formatTurkishTimestamp } from '../../data/turkeyLocations';
 import { formatPersonName } from '../../utils/text';
 import { MountainSilhouetteOverlay, SafeImage, SihliCrestLogo } from '../ui/BrandMark';
 import { PrivacyKvkkModal } from '../modals/PrivacyKvkkModal';
-
-const ADMIN_PASS_DIGEST = '8faa021612f3e5697220b208409b87b91527c8fb55876877eacf11abd5c75da9';
 
 async function compressAvatarFile(file: File): Promise<string> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -151,64 +143,13 @@ export function AuthView({
         onLoginSuccess(remoteResult.session, 'home', remoteResult.readAnnouncementIds);
         return;
       }
-      if (remoteResult.foundPhoneButWrongPassword) {
-        setFeedback({
-          type: 'error',
-          text: remoteResult.error || 'Girdiğiniz şifre hatalı. Lütfen kontrol edip tekrar deneyin.',
-        });
-        return;
-      }
 
-      const found = members.find((m) => normalizeDigits(m.phone) === inputDigits);
-      if (!found) {
-        setFeedback({
-          type: 'error',
-          text:
-            remoteResult.error ||
-            'Bu numara ile kayıtlı üyelik bulunamadı. Lütfen "Üye Ol" sekmesinden kayıt oluşturun.',
-        });
-        return;
-      }
-
-      const trimmedPass = loginPassword.trim();
-      const expectedPassword = found.password || '123456';
-      const enteredHash = await computePasswordHash(loginPhone, trimmedPass);
-      const isLocalMatch =
-        trimmedPass === expectedPassword ||
-        (found.passwordHash ? found.passwordHash === enteredHash : false);
-
-      if (!isLocalMatch) {
-        setFeedback({
-          type: 'error',
-          text: 'Girdiğiniz şifre hatalı. Lütfen kontrol edip tekrar deneyin.',
-        });
-        return;
-      }
-
-      const [authKey, phoneKey] = await Promise.all([
-        computeAuthKey(found.phone, trimmedPass),
-        computePhoneKey(found.phone),
-      ]);
-
-      onLoginSuccess(
-        {
-          role: found.role === 'Yönetici' ? 'admin' : 'member',
-          fullName: formatPersonName(found.fullName),
-          firstName: found.firstName ? formatPersonName(found.firstName) : undefined,
-          lastName: found.lastName ? formatPersonName(found.lastName) : undefined,
-          phone: found.phone,
-          neighborhood: found.neighborhood,
-          villageAddress: found.villageAddress || 'Şıhlı Köyü, Yukarı Mahalle',
-          adanaAddress: found.adanaAddress || 'Seyhan / Adana',
-          status: found.status,
-          avatar: found.avatar || MEMBER_AVATAR_IMAGE,
-          memberId: found.id,
-          authKey: found.authKey || authKey,
-          phoneKey: found.phoneKey || phoneKey,
-        },
-        'home',
-        found.readAnnouncementIds
-      );
+      setFeedback({
+        type: 'error',
+        text:
+          remoteResult.error ||
+          'Bu numara ile kayıtlı üyelik bulunamadı. Lütfen "Üye Ol" sekmesinden kayıt oluşturun.',
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -382,33 +323,21 @@ export function AuthView({
         return;
       }
 
-      const passDigest = await sha256Hex(`sihli-admin-v1:${adminPassword.trim()}`);
-      if (
-        adminUser.trim().toLowerCase() !== 'yonetici@sihli.org' ||
-        passDigest !== ADMIN_PASS_DIGEST
-      ) {
-        setFeedback({
-          type: 'error',
-          text: 'Yönetici bilgileri hatalı. Lütfen kontrol edip tekrar deneyin.',
-        });
+      if (fbRes.ok && fbRes.session) {
+        onLoginSuccess(
+          {
+            ...fbRes.session,
+            avatar: fbRes.session.avatar || MEMBER_AVATAR_IMAGE,
+          },
+          'dashboard'
+        );
         return;
       }
 
-      onLoginSuccess(
-        {
-          role: 'admin',
-          fullName: 'Mehmet Yılmaz',
-          firstName: 'Mehmet',
-          lastName: 'Yılmaz',
-          phone: '0532 555 12 34',
-          neighborhood: 'Yukarı Mahalle',
-          villageAddress: 'Şıhlı Köyü, Yukarı Mahalle No: 12',
-          adanaAddress: 'Akçatur Cad. No: 8, Seyhan / Adana',
-          status: 'Aktif',
-          avatar: MEMBER_AVATAR_IMAGE,
-        },
-        'dashboard'
-      );
+      setFeedback({
+        type: 'error',
+        text: fbRes.error || 'Yönetici bilgileri hatalı. Lütfen kontrol edip tekrar deneyin.',
+      });
     } finally {
       setIsSubmitting(false);
     }

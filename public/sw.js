@@ -131,18 +131,36 @@ async function saveWatchedMember(watchData) {
 
 async function checkWatchedMemberApproval() {
   const watched = await readWatchedMember();
-  if (!watched || !watched.memberId || !watched.projectId || !watched.databaseId) return;
+  if (!watched || !watched.memberId) return;
 
   try {
-    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      watched.projectId
-    )}/databases/${encodeURIComponent(watched.databaseId)}/documents/memberStatus/${encodeURIComponent(
-      watched.memberId
-    )}`;
-    const res = await fetch(endpoint, { cache: 'no-store' });
-    if (!res.ok) return;
-    const json = await res.json();
-    const statusVal = json && json.fields && json.fields.status && json.fields.status.stringValue;
+    let statusVal = null;
+    try {
+      const apiRes = await fetch(
+        `/api/member/status/${encodeURIComponent(watched.memberId)}`,
+        { cache: 'no-store' }
+      );
+      if (apiRes.ok) {
+        const apiJson = await apiRes.json();
+        statusVal = apiJson && apiJson.status ? apiJson.status : null;
+      }
+    } catch {
+      // Fallback if API temporarily unreachable
+    }
+
+    if (!statusVal && watched.projectId && watched.databaseId) {
+      const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        watched.projectId
+      )}/databases/${encodeURIComponent(watched.databaseId)}/documents/memberStatus/${encodeURIComponent(
+        watched.memberId
+      )}`;
+      const res = await fetch(endpoint, { cache: 'no-store' });
+      if (res.ok) {
+        const json = await res.json();
+        statusVal = json && json.fields && json.fields.status && json.fields.status.stringValue;
+      }
+    }
+
     if (statusVal === 'Onaylandı' || statusVal === 'Aktif') {
       await saveWatchedMember(null);
       await self.registration.showNotification('Üyeliğiniz Onaylandı!', {

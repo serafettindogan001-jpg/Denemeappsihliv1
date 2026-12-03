@@ -25,6 +25,7 @@ import type {
   VolunteerApplication,
   YouTubeConfig,
 } from '../types/sihli';
+import { PDF_LUGAT_ENTRIES } from './lugatSeedData';
 
 import heroMountainImg from '../assets/image/hero_sihli_mountains_1796038282290.jpg';
 import cultureBannerImg from '../assets/image/banner_sihli_culture_1796038281330.jpg';
@@ -992,50 +993,7 @@ export const INITIAL_DOLMUS_STOPS: DolmusStopRecord[] = [
   },
 ];
 
-export const INITIAL_LUGAT: LugatEntry[] = [
-  {
-    id: 'lug-1',
-    word: 'Güzlek',
-    meaning: 'Sonbahar mevsiminde hayvanların otlatıldığı güneş gören korunaklı yamaç.',
-    example: 'Sürüleri bu hafta güzlek tarafına indirdik.',
-    contributor: 'Hacı İbrahim Çetin',
-  },
-  {
-    id: 'lug-2',
-    word: 'Cerek',
-    meaning: 'Tandır veya bahçe çitlerinde kullanılan uzun, ince kesilmiş ahşap direk.',
-    example: 'Bağın kenarına yeni cerekler çakıldı.',
-    contributor: 'Ahmet Kaya',
-  },
-  {
-    id: 'lug-3',
-    word: 'Mıhla',
-    meaning: 'Soğan ve kavurma ile pişirilip üzerine yumurta kırılan yöresel tava yemeği.',
-    example: 'Sabah kahvaltısında sıcak sac ekmeğiyle mıhla yedik.',
-    contributor: 'Ayşe Karadağ',
-  },
-  {
-    id: 'lug-4',
-    word: 'Pürçek',
-    meaning: 'Taze toplanmış otların veya sebze yapraklarının uç filiz kısmı.',
-    example: 'Bahçeden taze pürçek topladık.',
-    contributor: 'Fatma Öztürk',
-  },
-  {
-    id: 'lug-5',
-    word: 'Yeldirme',
-    meaning: 'Yaylaya çıkarken rüzgardan korunmak için giyilen ince dokuma üstlük.',
-    example: 'Akşam serinliğinde yeldirmeni mutlaka yanına al.',
-    contributor: 'Mustafa Demir',
-  },
-  {
-    id: 'lug-6',
-    word: 'Sekü',
-    meaning: 'Evin önündeki taş basamak veya yüksekçe oturma yeri.',
-    example: 'İkindi çayını kapı önündeki seküde içtik.',
-    contributor: 'Dernek Arşivi',
-  },
-];
+export const INITIAL_LUGAT: LugatEntry[] = PDF_LUGAT_ENTRIES;
 
 export const INITIAL_ABOUT_CONFIG: AboutConfig = {
   foundedLabel: 'Kuruluş · 2014',

@@ -1,16 +1,3 @@
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  type Unsubscribe,
-} from 'firebase/firestore';
 import { Capacitor } from '@capacitor/core';
 import {
   browserPopupRedirectResolver,
@@ -25,36 +12,10 @@ import {
   computeAuthKey,
   computePasswordHash,
   computePhoneKey,
-  db,
   googleProvider,
-  handleFirestoreError,
-  OperationType,
   sanitizeFirestoreId,
-  stripUndefined,
 } from '../firebase';
-import {
-  ASSOCIATION_BANK_INFO,
-  BOARD_MEMBERS,
-  CULTURE_STORIES,
-  DEFAULT_SOCIAL_MEDIA_CONFIG,
-  DEFAULT_YOUTUBE_CONFIG,
-  IMPORTANT_PHONES,
-  INITIAL_ABOUT_CONFIG,
-  INITIAL_AD_BANNERS,
-  INITIAL_ANNOUNCEMENTS,
-  INITIAL_BUS_SCHEDULES,
-  INITIAL_DOLMUS_STOPS,
-  INITIAL_GALLERY_PHOTOS,
-  INITIAL_LUGAT,
-  INITIAL_MEMBERS,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_POSTS,
-  INITIAL_PRODUCTS,
-  INITIAL_PROMO_SLIDES,
-  INITIAL_VOLUNTEER_AREAS,
-  MEMBER_AVATAR_IMAGE,
-  resolveLocalAssetUrl,
-} from '../data/sihliData';
+import { MEMBER_AVATAR_IMAGE, resolveLocalAssetUrl } from '../data/sihliData';
 import type {
   AboutConfig,
   AdBannerItem,
@@ -84,6 +45,12 @@ import type {
   VolunteerApplication,
   YouTubeConfig,
 } from '../types/sihli';
+import {
+  apiRequest,
+  getActiveAuthToken,
+  setApiSessionToken,
+  WEB_APP_ORIGIN,
+} from './sihliApi';
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'serafettindogan001@gmail.com';
 export const ADMIN_BOOTSTRAP_EMAILS = [
@@ -91,8 +58,7 @@ export const ADMIN_BOOTSTRAP_EMAILS = [
   'serafettindoantoplanti@gmail.com',
 ];
 export const LEGACY_ADMIN_EMAIL = 'yonetici@sihli.org';
-export const WEB_ADMIN_SHARE_URL =
-  'https://ais-pre-264wpnam62n2ypcxdpz7qm-227657462803.europe-west2.run.app';
+export const WEB_ADMIN_DEV_URL = WEB_APP_ORIGIN;
 
 export interface GoogleAuthAttemptResult {
   ok: boolean;
@@ -133,9 +99,9 @@ async function checkGoogleAuthEnvironment(): Promise<{
     return {
       supported: false,
       isIframe: false,
-      standaloneUrl: WEB_ADMIN_SHARE_URL,
+      standaloneUrl: WEB_ADMIN_DEV_URL,
       reason:
-        "Android APK içindeki yerel WebView'da Google giriş penceresi açılamıyor. Canlı yönetici doğrulaması için aşağıdaki düğmeyle web adresini Chrome'da açıp Google hesabınızla giriş yapın.",
+        "Android APK içindeki yerel WebView'da Google giriş penceresi açılamıyor. Yönetici doğrulaması için aşağıdaki düğmeyle web adresini Chrome'da açıp Google hesabınızla giriş yapın.",
     };
   }
 
@@ -164,8 +130,8 @@ async function checkGoogleAuthEnvironment(): Promise<{
         return {
           supported: false,
           isIframe,
-          standaloneUrl: WEB_ADMIN_SHARE_URL,
-          reason: `Bu adres (${hostname}) Firebase Auth yetkili alan adları arasında olmadığı için Google doğrulama sayfası engelleniyor. Yetkili web bağlantısını açarak Google ile giriş yapabilirsiniz.`,
+          standaloneUrl: WEB_ADMIN_DEV_URL,
+          reason: `Bu adres (${hostname}) Firebase Auth yetkili alan adları arasında olmadığı için Google doğrulama penceresi açılamıyor. Yetkili web bağlantısını Chrome'da açarak Google ile giriş yapabilirsiniz.`,
         };
       }
       return { supported: true, isIframe };
@@ -178,8 +144,8 @@ async function checkGoogleAuthEnvironment(): Promise<{
     return {
       supported: false,
       isIframe,
-      standaloneUrl: WEB_ADMIN_SHARE_URL,
-      reason: `Yerel adres (${hostname}) Firebase yetkili alan adları listesinde bulunmadığından Google giriş penceresi hata verir. Aşağıdaki yetkili web bağlantısından giriş yapın.`,
+      standaloneUrl: WEB_ADMIN_DEV_URL,
+      reason: `Yerel adres (${hostname}) Firebase yetkili alan adları listesinde bulunmadığından Google giriş penceresi açılamıyor. Yetkili web bağlantısını Chrome'da açarak giriş yapın.`,
     };
   }
 
@@ -191,13 +157,19 @@ async function checkGoogleAuthEnvironment(): Promise<{
 }
 
 function formatGooglePopupError(err: unknown, isIframe: boolean): GoogleAuthAttemptResult {
-  const code = typeof (err as { code?: unknown })?.code === 'string'
-    ? (err as { code: string }).code
-    : '';
+  const code =
+    typeof (err as { code?: unknown })?.code === 'string'
+      ? (err as { code: string }).code
+      : '';
   const message = err instanceof Error ? err.message : String(err);
-  const currentHref = typeof window !== 'undefined' ? window.location.href : WEB_ADMIN_SHARE_URL;
+  const currentHref = typeof window !== 'undefined' ? window.location.href : WEB_ADMIN_DEV_URL;
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
 
-  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || message.includes('popup-closed')) {
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    message.includes('popup-closed')
+  ) {
     return {
       ok: false,
       error: 'Google giriş penceresi kapatıldı.',
@@ -207,9 +179,9 @@ function formatGooglePopupError(err: unknown, isIframe: boolean): GoogleAuthAtte
   if (code === 'auth/unauthorized-domain' || message.includes('unauthorized-domain')) {
     return {
       ok: false,
-      error: 'Bu alan adı Firebase Auth için yetkili değil. Yetkili web bağlantısından giriş yapın.',
+      error: `Bu alan adı (${hostname || 'bilinmiyor'}) Firebase Auth için yetkili değil. Yetkili web bağlantısını Chrome'da açıp giriş yapın.`,
       needsStandaloneTab: true,
-      standaloneUrl: WEB_ADMIN_SHARE_URL,
+      standaloneUrl: WEB_ADMIN_DEV_URL,
     };
   }
 
@@ -237,8 +209,8 @@ function formatGooglePopupError(err: unknown, isIframe: boolean): GoogleAuthAtte
   return {
     ok: false,
     error: isIframe
-      ? 'Önizleme çerçevesi içinde Google girişi tamamlanamadı. Uygulamayı doğrudan Chrome sekmesinde açıp giriş yapmayı deneyin.'
-      : 'Google ile giriş tamamlanamadı.',
+      ? `Önizleme çerçevesi içinde Google girişi tamamlanamadı (${code || 'hata'}). Uygulamayı doğrudan Chrome sekmesinde açıp giriş yapmayı deneyin.`
+      : `Google ile giriş tamamlanamadı (${code || 'hata'}).`,
     needsStandaloneTab: isIframe,
     standaloneUrl: isIframe ? currentHref : undefined,
   };
@@ -253,15 +225,7 @@ export function isBootstrapAdminEmail(email?: string | null): boolean {
 export async function checkIsFirebaseAdmin(user: User | null): Promise<boolean> {
   if (!user) return false;
   const lowerEmail = user.email?.trim().toLowerCase() || '';
-  if (ADMIN_BOOTSTRAP_EMAILS.includes(lowerEmail) && user.emailVerified) {
-    return true;
-  }
-  try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
-  } catch {
-    return false;
-  }
+  return ADMIN_BOOTSTRAP_EMAILS.includes(lowerEmail) && Boolean(user.emailVerified);
 }
 
 export async function signInAdminWithGoogle(): Promise<GoogleAuthAttemptResult> {
@@ -285,6 +249,7 @@ export async function signInAdminWithGoogle(): Promise<GoogleAuthAttemptResult> 
         error: `Bu Google hesabı (${cred.user.email || 'bilinmiyor'}) yönetici yetkisine sahip değil. Lütfen ${ADMIN_BOOTSTRAP_EMAIL} hesabıyla giriş yapın.`,
       };
     }
+    await apiRequest('/api/auth/google-session', { method: 'POST' });
     return { ok: true, user: cred.user };
   } catch (err) {
     return formatGooglePopupError(err, envCheck.isIframe);
@@ -294,21 +259,37 @@ export async function signInAdminWithGoogle(): Promise<GoogleAuthAttemptResult> 
 export async function signInAdminWithPassword(
   email: string,
   password: string
-): Promise<{ ok: boolean; user?: User; error?: string }> {
+): Promise<{ ok: boolean; user?: User; session?: UserSession; error?: string }> {
   try {
     const cred = await signInWithEmailAndPassword(auth, email.trim(), password.trim());
     const isAdmin = await checkIsFirebaseAdmin(cred.user);
-    if (!isAdmin) {
-      return {
-        ok: false,
-        error: 'Bu hesap yönetici yetkisine sahip değil.',
-      };
+    if (isAdmin) {
+      await apiRequest('/api/auth/google-session', { method: 'POST' });
+      return { ok: true, user: cred.user };
     }
-    return { ok: true, user: cred.user };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, error: message };
+  } catch {
+    // Fallback to backend admin credential login (e.g. yonetici@sihli.org)
   }
+
+  const res = await apiRequest<{
+    ok: boolean;
+    token?: string;
+    session?: UserSession;
+    error?: string;
+  }>('/api/auth/admin-login', {
+    method: 'POST',
+    body: { email: email.trim(), password: password.trim() },
+  });
+
+  if (res.ok && res.data?.ok && res.data.token && res.data.session) {
+    setApiSessionToken(res.data.token);
+    return { ok: true, session: res.data.session };
+  }
+
+  return {
+    ok: false,
+    error: res.error || 'Yönetici bilgileri hatalı. Lütfen kontrol edip tekrar deneyin.',
+  };
 }
 
 export async function signInMemberWithGoogle(): Promise<GoogleAuthAttemptResult> {
@@ -330,7 +311,11 @@ export async function signInMemberWithGoogle(): Promise<GoogleAuthAttemptResult>
   }
 }
 
-function safeAvatarForFirestore(avatar?: string): string | undefined {
+export function clearBackendSessionToken(): void {
+  setApiSessionToken(null);
+}
+
+function safeAvatarForBackend(avatar?: string): string | undefined {
   if (!avatar || !avatar.trim()) return undefined;
   const trimmed = avatar.trim();
   if (trimmed.length > 240000) return undefined;
@@ -355,114 +340,41 @@ export async function registerMemberInFirestore(payload: {
   session?: UserSession;
 }> {
   const memberId = sanitizeFirestoreId(payload.id);
-  const phoneKey = await computePhoneKey(payload.phone);
-  const authKey = await computeAuthKey(payload.phone, payload.password);
-  const passwordHash = await computePasswordHash(payload.phone, payload.password);
-  const safeAvatar = safeAvatarForFirestore(payload.avatar);
+  const safeAvatar = safeAvatarForBackend(payload.avatar);
 
-  try {
-    const existingPhone = await getDoc(doc(db, 'memberPhones', phoneKey));
-    if (existingPhone.exists()) {
-      return {
-        ok: false,
-        error: 'Bu telefon numarası zaten kayıtlı. "Üye Girişi" sekmesinden giriş yapabilirsiniz.',
-      };
+  const res = await apiRequest<{
+    ok: boolean;
+    token?: string;
+    member?: MemberRecord;
+    session?: UserSession;
+    error?: string;
+  }>('/api/auth/member-register', {
+    method: 'POST',
+    body: {
+      ...payload,
+      id: memberId,
+      avatar: safeAvatar,
+    },
+  });
+
+  if (res.ok && res.data?.ok && res.data.member && res.data.session) {
+    if (res.data.token) {
+      setApiSessionToken(res.data.token);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `memberPhones/${phoneKey}`, { rethrow: false });
+    return {
+      ok: true,
+      member: res.data.member,
+      session: {
+        ...res.data.session,
+        avatar: resolveLocalAssetUrl(res.data.session.avatar, MEMBER_AVATAR_IMAGE),
+      },
+    };
   }
 
-  const memberDoc = stripUndefined({
-    id: memberId,
-    fullName: payload.fullName,
-    firstName: payload.firstName,
-    lastName: payload.lastName,
-    phone: payload.phone,
-    passwordHash,
-    authKey,
-    phoneKey,
-    neighborhood: payload.villageAddress,
-    villageAddress: payload.villageAddress,
-    adanaAddress: payload.adanaAddress,
-    role: 'Üye' as const,
-    status: 'Onay Bekliyor' as const,
-    joinedDate: payload.joinedDate,
-    avatar: safeAvatar,
-    readAnnouncementIds: [] as string[],
-    serverCreatedAt: serverTimestamp(),
-  });
-
-  const authVaultDoc = stripUndefined({
-    memberId,
-    authKey,
-    phoneKey,
-    fullName: payload.fullName,
-    firstName: payload.firstName,
-    lastName: payload.lastName,
-    phone: payload.phone,
-    neighborhood: payload.villageAddress,
-    villageAddress: payload.villageAddress,
-    adanaAddress: payload.adanaAddress,
-    role: 'Üye' as const,
-    status: 'Onay Bekliyor' as const,
-    joinedDate: payload.joinedDate,
-    avatar: safeAvatar,
-    readAnnouncementIds: [] as string[],
-    serverCreatedAt: serverTimestamp(),
-  });
-
-  try {
-    await setDoc(doc(db, 'memberPhones', phoneKey), {
-      memberId,
-      serverCreatedAt: serverTimestamp(),
-    });
-    await setDoc(doc(db, 'members', memberId), memberDoc);
-    await setDoc(doc(db, 'memberAuth', authKey), authVaultDoc);
-    await setDoc(doc(db, 'memberStatus', memberId), {
-      memberId,
-      role: 'Üye',
-      status: 'Onay Bekliyor',
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `members/${memberId}`);
-  }
-
-  const memberRecord: MemberRecord = {
-    id: memberId,
-    fullName: payload.fullName,
-    firstName: payload.firstName,
-    lastName: payload.lastName,
-    phone: payload.phone,
-    passwordHash,
-    authKey,
-    phoneKey,
-    neighborhood: payload.villageAddress,
-    villageAddress: payload.villageAddress,
-    adanaAddress: payload.adanaAddress,
-    role: 'Üye',
-    status: 'Onay Bekliyor',
-    joinedDate: payload.joinedDate,
-    avatar: safeAvatar,
-    readAnnouncementIds: [],
+  return {
+    ok: false,
+    error: res.error || 'Üyelik kaydı oluşturulamadı. Lütfen tekrar deneyin.',
   };
-
-  const session: UserSession = {
-    role: 'member',
-    fullName: payload.fullName,
-    firstName: payload.firstName,
-    lastName: payload.lastName,
-    phone: payload.phone,
-    neighborhood: payload.villageAddress,
-    villageAddress: payload.villageAddress,
-    adanaAddress: payload.adanaAddress,
-    status: 'Onay Bekliyor',
-    avatar: safeAvatar,
-    memberId,
-    authKey,
-    phoneKey,
-  };
-
-  return { ok: true, member: memberRecord, session };
 }
 
 export async function loginMemberFromFirestore(
@@ -475,92 +387,48 @@ export async function loginMemberFromFirestore(
   readAnnouncementIds?: string[];
   error?: string;
 }> {
-  const phoneKey = await computePhoneKey(phone);
-  const authKey = await computeAuthKey(phone, password);
+  const res = await apiRequest<{
+    ok: boolean;
+    token?: string;
+    foundPhoneButWrongPassword?: boolean;
+    session?: UserSession;
+    readAnnouncementIds?: string[];
+    error?: string;
+  }>('/api/auth/member-login', {
+    method: 'POST',
+    body: { phone, password },
+  });
 
-  try {
-    const authSnap = await getDoc(doc(db, 'memberAuth', authKey));
-    if (authSnap.exists()) {
-      const data = authSnap.data() as Record<string, unknown>;
-      const memberId = String(data.memberId || '');
-      let liveStatus = (data.status as UserSession['status']) || 'Onay Bekliyor';
-      let liveRole = data.role === 'Yönetici' ? 'admin' : 'member';
-
-      if (memberId) {
-        try {
-          const statusSnap = await getDoc(doc(db, 'memberStatus', memberId));
-          if (statusSnap.exists()) {
-            const st = statusSnap.data() as Record<string, unknown>;
-            if (st.status === 'Aktif' || st.status === 'Onaylandı' || st.status === 'Onay Bekliyor') {
-              liveStatus = st.status;
-            }
-            if (st.role === 'Yönetici') liveRole = 'admin';
-          }
-        } catch {
-          // Keep status from authSnap
-        }
-      }
-
-      const session: UserSession = {
-        role: liveRole as 'member' | 'admin',
-        fullName: String(data.fullName || ''),
-        firstName: data.firstName ? String(data.firstName) : undefined,
-        lastName: data.lastName ? String(data.lastName) : undefined,
-        phone: String(data.phone || phone),
-        neighborhood: String(data.neighborhood || ''),
-        villageAddress: data.villageAddress ? String(data.villageAddress) : undefined,
-        adanaAddress: data.adanaAddress ? String(data.adanaAddress) : undefined,
-        status: liveStatus,
-        avatar: resolveLocalAssetUrl(
-          data.avatar ? String(data.avatar) : undefined,
-          MEMBER_AVATAR_IMAGE
-        ),
-        memberId,
-        authKey,
-        phoneKey,
-      };
-      const readIds = Array.isArray(data.readAnnouncementIds)
-        ? data.readAnnouncementIds.map(String)
-        : [];
-      return { ok: true, session, readAnnouncementIds: readIds };
+  if (res.ok && res.data?.ok && res.data.session) {
+    if (res.data.token) {
+      setApiSessionToken(res.data.token);
     }
-
-    const phoneSnap = await getDoc(doc(db, 'memberPhones', phoneKey));
-    if (phoneSnap.exists()) {
-      return {
-        ok: false,
-        foundPhoneButWrongPassword: true,
-        error: 'Girdiğiniz şifre hatalı. Lütfen kontrol edip tekrar deneyin.',
-      };
-    }
-
     return {
-      ok: false,
-      foundPhoneButWrongPassword: false,
-      error: 'Bu numara ile kayıtlı üyelik bulunamadı. Lütfen "Üye Ol" sekmesinden kayıt oluşturun.',
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `memberAuth/${authKey}`, { rethrow: false });
-    return {
-      ok: false,
-      error: 'Veritabanı bağlantısı sırasında bir hata oluştu. Lütfen tekrar deneyin.',
+      ok: true,
+      session: {
+        ...res.data.session,
+        avatar: resolveLocalAssetUrl(res.data.session.avatar, MEMBER_AVATAR_IMAGE),
+      },
+      readAnnouncementIds: res.data.readAnnouncementIds || [],
     };
   }
+
+  return {
+    ok: false,
+    foundPhoneButWrongPassword: Boolean(res.data?.foundPhoneButWrongPassword),
+    error: res.error || 'Giriş yapılamadı. Lütfen bilgilerinizi kontrol edin.',
+  };
 }
 
 export async function syncMemberReadAnnouncements(
-  authKey: string,
+  _authKey: string,
   readIds: string[]
 ): Promise<void> {
-  if (!authKey) return;
-  try {
-    await updateDoc(doc(db, 'memberAuth', authKey), {
-      readAnnouncementIds: readIds.slice(0, 500),
-      serverUpdatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `memberAuth/${authKey}`, { rethrow: false });
-  }
+  await apiRequest('/api/member/read-announcements', {
+    method: 'PUT',
+    body: { readIds: readIds.slice(0, 500) },
+    requireToken: true,
+  });
 }
 
 export async function fetchMemberStatus(
@@ -568,26 +436,16 @@ export async function fetchMemberStatus(
 ): Promise<'Aktif' | 'Onaylandı' | 'Onay Bekliyor' | null> {
   if (!memberId) return null;
   const safeId = sanitizeFirestoreId(memberId);
-  try {
-    const snap = await getDoc(doc(db, 'memberStatus', safeId));
-    if (!snap.exists()) return null;
-    const data = snap.data() as Record<string, unknown>;
-    if (
-      data.status === 'Aktif' ||
-      data.status === 'Onaylandı' ||
-      data.status === 'Onay Bekliyor'
-    ) {
-      return data.status;
-    }
-    return null;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `memberStatus/${safeId}`, { rethrow: false });
-    return null;
+  const res = await apiRequest<{ status?: string }>(`/api/member/status/${encodeURIComponent(safeId)}`);
+  const st = res.data?.status;
+  if (st === 'Aktif' || st === 'Onaylandı' || st === 'Onay Bekliyor') {
+    return st;
   }
+  return null;
 }
 
 export async function syncMemberProfileSelf(
-  authKey: string,
+  _authKey: string,
   updates: Partial<{
     fullName: string;
     firstName: string;
@@ -599,34 +457,77 @@ export async function syncMemberProfileSelf(
     avatar: string;
   }>
 ): Promise<void> {
-  if (!authKey) return;
-  const payload = stripUndefined({
-    ...updates,
-    avatar: updates.avatar ? safeAvatarForFirestore(updates.avatar) : undefined,
-    serverUpdatedAt: serverTimestamp(),
+  await apiRequest('/api/member/profile', {
+    method: 'PUT',
+    body: {
+      ...updates,
+      avatar: updates.avatar ? safeAvatarForBackend(updates.avatar) : undefined,
+    },
+    requireToken: true,
   });
-  try {
-    await updateDoc(doc(db, 'memberAuth', authKey), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `memberAuth/${authKey}`, { rethrow: false });
-  }
 }
 
-// Generic safe write helpers
+export async function updateMemberPasswordRemote(
+  currentPass: string,
+  newPass: string
+): Promise<{ ok: boolean; message: string; authKey?: string }> {
+  const res = await apiRequest<{
+    ok: boolean;
+    token?: string;
+    authKey?: string;
+    message?: string;
+  }>('/api/member/password', {
+    method: 'PUT',
+    body: { currentPass, newPass },
+    requireToken: true,
+  });
+
+  if (res.ok && res.data?.ok) {
+    if (res.data.token) {
+      setApiSessionToken(res.data.token);
+    }
+    return {
+      ok: true,
+      message: res.data.message || 'Şifreniz başarıyla güncellendi.',
+      authKey: res.data.authKey,
+    };
+  }
+  return {
+    ok: false,
+    message: res.error || res.data?.message || 'Şifre güncellenemedi.',
+  };
+}
+
+export async function deleteMemberAccountRemote(): Promise<void> {
+  await apiRequest('/api/member/account', {
+    method: 'DELETE',
+    requireToken: true,
+  });
+  setApiSessionToken(null);
+}
+
 export async function savePublicCatalogDoc(
   colName: string,
   docId: string,
   data: Record<string, unknown>
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(docId);
-  try {
-    await setDoc(
-      doc(db, colName, safeId),
-      stripUndefined({ ...data, id: safeId, isPublic: true })
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `${colName}/${safeId}`, { rethrow: false });
+  if (colName === 'products') {
+    await apiRequest(`/api/admin/products/${encodeURIComponent(safeId)}`, {
+      method: 'PUT',
+      body: { ...data, id: safeId, isPublic: true },
+      requireToken: true,
+    });
+    return;
   }
+  await apiRequest(
+    `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
+    {
+      method: 'PUT',
+      body: { ...data, id: safeId, isPublic: true },
+      requireToken: true,
+    }
+  );
 }
 
 export async function saveCollectionDoc(
@@ -635,29 +536,169 @@ export async function saveCollectionDoc(
   data: Record<string, unknown>
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(docId);
-  try {
-    await setDoc(doc(db, colName, safeId), stripUndefined({ ...data, id: safeId }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `${colName}/${safeId}`, { rethrow: false });
+
+  if (colName === 'announcements') {
+    if (data.approvalStatus === 'pending' && !data.published) {
+      const subRes = await apiRequest('/api/submissions/announcement', {
+        method: 'POST',
+        body: { ...data, id: safeId },
+        requireToken: true,
+      });
+      if (subRes.ok) return;
+    }
+    await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
+      method: 'PUT',
+      body: { ...data, id: safeId },
+      requireToken: true,
+    });
+    return;
   }
+
+  if (colName === 'posts') {
+    if (data.approvalStatus === 'pending') {
+      const subRes = await apiRequest('/api/posts', {
+        method: 'POST',
+        body: { ...data, id: safeId },
+        requireToken: true,
+      });
+      if (subRes.ok) return;
+    }
+    await apiRequest(`/api/admin/posts/${encodeURIComponent(safeId)}`, {
+      method: 'PUT',
+      body: { ...data, id: safeId },
+      requireToken: true,
+    });
+    return;
+  }
+
+  if (colName === 'lugatEntries') {
+    if (data.approvalStatus === 'pending') {
+      const subRes = await apiRequest('/api/submissions/lugat', {
+        method: 'POST',
+        body: { ...data, id: safeId },
+        requireToken: true,
+      });
+      if (subRes.ok) return;
+    }
+    await apiRequest(`/api/admin/lugat/${encodeURIComponent(safeId)}`, {
+      method: 'PUT',
+      body: { ...data, id: safeId },
+      requireToken: true,
+    });
+    return;
+  }
+
+  if (colName === 'galleryPhotos') {
+    if (data.approvalStatus === 'pending') {
+      const subRes = await apiRequest('/api/submissions/gallery', {
+        method: 'POST',
+        body: { ...data, id: safeId },
+        requireToken: true,
+      });
+      if (subRes.ok) return;
+    }
+    await apiRequest(
+      `/api/admin/collection/galleryPhotos/${encodeURIComponent(safeId)}`,
+      {
+        method: 'PUT',
+        body: { ...data, id: safeId },
+        requireToken: true,
+      }
+    );
+    return;
+  }
+
+  if (colName === 'notifications') {
+    await apiRequest('/api/admin/notifications', {
+      method: 'POST',
+      body: { ...data, id: safeId },
+      requireToken: true,
+    });
+    return;
+  }
+
+  if (
+    colName === 'eventApplications' ||
+    colName === 'jobApplications' ||
+    colName === 'contactMessages' ||
+    colName === 'aidRequests' ||
+    colName === 'volunteers' ||
+    colName === 'reports'
+  ) {
+    const adminRes = await apiRequest(
+      `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
+      {
+        method: 'PUT',
+        body: { ...data, id: safeId },
+        requireToken: true,
+      }
+    );
+    if (!adminRes.ok) {
+      await apiRequest(`/api/submissions/${encodeURIComponent(colName)}`, {
+        method: 'POST',
+        body: { ...data, id: safeId },
+        requireToken: true,
+      });
+    }
+    return;
+  }
+
+  await apiRequest(
+    `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
+    {
+      method: 'PUT',
+      body: { ...data, id: safeId },
+      requireToken: true,
+    }
+  );
 }
 
 export async function deleteCollectionDoc(colName: string, docId: string): Promise<void> {
   const safeId = sanitizeFirestoreId(docId);
-  try {
-    await deleteDoc(doc(db, colName, safeId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${colName}/${safeId}`, { rethrow: false });
+  if (colName === 'announcements') {
+    await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
+      method: 'DELETE',
+      requireToken: true,
+    });
+    return;
   }
+  if (colName === 'posts') {
+    await apiRequest(`/api/admin/posts/${encodeURIComponent(safeId)}`, {
+      method: 'DELETE',
+      requireToken: true,
+    });
+    return;
+  }
+  if (colName === 'products') {
+    await apiRequest(`/api/admin/products/${encodeURIComponent(safeId)}`, {
+      method: 'DELETE',
+      requireToken: true,
+    });
+    return;
+  }
+  if (colName === 'lugatEntries') {
+    await apiRequest(`/api/admin/lugat/${encodeURIComponent(safeId)}`, {
+      method: 'DELETE',
+      requireToken: true,
+    });
+    return;
+  }
+  await apiRequest(
+    `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
+    {
+      method: 'DELETE',
+      requireToken: true,
+    }
+  );
 }
 
 export async function updatePostLikesInFirestore(postId: string, likes: number): Promise<void> {
   const safeId = sanitizeFirestoreId(postId);
-  try {
-    await updateDoc(doc(db, 'posts', safeId), { likes });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `posts/${safeId}`, { rethrow: false });
-  }
+  await apiRequest(`/api/posts/${encodeURIComponent(safeId)}/likes`, {
+    method: 'PUT',
+    body: { likes },
+    requireToken: true,
+  });
 }
 
 export async function updatePostCommentsInFirestore(
@@ -665,11 +706,11 @@ export async function updatePostCommentsInFirestore(
   comments: CommunityPost['comments']
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(postId);
-  try {
-    await updateDoc(doc(db, 'posts', safeId), { comments: stripUndefined(comments) });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `posts/${safeId}`, { rethrow: false });
-  }
+  await apiRequest(`/api/posts/${encodeURIComponent(safeId)}/comments`, {
+    method: 'PUT',
+    body: { comments },
+    requireToken: true,
+  });
 }
 
 export async function updateAnnouncementRepliesInFirestore(
@@ -677,13 +718,11 @@ export async function updateAnnouncementRepliesInFirestore(
   replies: AnnouncementItem['replies']
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(annId);
-  try {
-    await updateDoc(doc(db, 'announcements', safeId), { replies: stripUndefined(replies || []) });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `announcements/${safeId}`, {
-      rethrow: false,
-    });
-  }
+  await apiRequest(`/api/announcements/${encodeURIComponent(safeId)}/replies`, {
+    method: 'PUT',
+    body: { replies: replies || [] },
+    requireToken: true,
+  });
 }
 
 export async function saveAppSettingDoc(
@@ -691,11 +730,11 @@ export async function saveAppSettingDoc(
   data: Record<string, unknown>
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(settingId);
-  try {
-    await setDoc(doc(db, 'appSettings', safeId), stripUndefined({ ...data, isPublic: true }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `appSettings/${safeId}`, { rethrow: false });
-  }
+  await apiRequest(`/api/admin/settings/${encodeURIComponent(safeId)}`, {
+    method: 'PUT',
+    body: data,
+    requireToken: true,
+  });
 }
 
 export async function updateMemberStatusByAdmin(
@@ -703,231 +742,40 @@ export async function updateMemberStatusByAdmin(
   newStatus: MemberRecord['status']
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(member.id);
-  try {
-    await updateDoc(doc(db, 'members', safeId), {
-      status: newStatus,
-      serverUpdatedAt: serverTimestamp(),
-    });
-    await setDoc(doc(db, 'memberStatus', safeId), {
-      memberId: safeId,
-      role: member.role,
-      status: newStatus,
-    });
-    if (member.authKey) {
-      await updateDoc(doc(db, 'memberAuth', member.authKey), {
-        status: newStatus,
-        serverUpdatedAt: serverTimestamp(),
-      }).catch(() => undefined);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `members/${safeId}`, { rethrow: false });
-  }
+  await apiRequest(`/api/admin/members/${encodeURIComponent(safeId)}/status`, {
+    method: 'PUT',
+    body: { status: newStatus },
+    requireToken: true,
+  });
 }
 
 export async function saveOrderWithMirror(
   order: OrderRecord,
-  ownerAuthKey?: string
+  _ownerAuthKey?: string
+): Promise<void> {
+  await apiRequest('/api/orders', {
+    method: 'POST',
+    body: order,
+    requireToken: true,
+  });
+}
+
+export async function updateOrderWithMirror(
+  order: OrderRecord & { ownerAuthKey?: string }
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(order.id);
-  const payload = stripUndefined({
-    ...order,
-    id: safeId,
-    ownerAuthKey: ownerAuthKey || undefined,
+  await apiRequest(`/api/admin/orders/${encodeURIComponent(safeId)}`, {
+    method: 'PUT',
+    body: {
+      paymentVerified: order.paymentVerified,
+      status: order.status,
+    },
+    requireToken: true,
   });
-  try {
-    await setDoc(doc(db, 'orders', safeId), payload);
-    if (ownerAuthKey) {
-      await setDoc(doc(db, 'memberAuth', ownerAuthKey, 'orders', safeId), payload);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `orders/${safeId}`, { rethrow: false });
-  }
 }
-
-export async function updateOrderWithMirror(order: OrderRecord & { ownerAuthKey?: string }): Promise<void> {
-  const safeId = sanitizeFirestoreId(order.id);
-  const payload = stripUndefined({ ...order, id: safeId });
-  try {
-    await setDoc(doc(db, 'orders', safeId), payload);
-    if (order.ownerAuthKey) {
-      await setDoc(doc(db, 'memberAuth', order.ownerAuthKey, 'orders', safeId), payload).catch(
-        () => undefined
-      );
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `orders/${safeId}`, { rethrow: false });
-  }
-}
-
-let seedingInProgress = false;
 
 export async function seedInitialFirestoreData(): Promise<void> {
-  if (seedingInProgress) return;
-  seedingInProgress = true;
-  try {
-    const seedRef = doc(db, 'appSettings', 'seedState');
-    const seedSnap = await getDoc(seedRef);
-    if (seedSnap.exists()) {
-      return;
-    }
-
-    const tasks: Promise<unknown>[] = [];
-
-    for (const ann of INITIAL_ANNOUNCEMENTS) {
-      tasks.push(setDoc(doc(db, 'announcements', ann.id), stripUndefined(ann)));
-    }
-    for (const prod of INITIAL_PRODUCTS) {
-      tasks.push(setDoc(doc(db, 'products', prod.id), stripUndefined({ ...prod, isPublic: true })));
-    }
-    for (const post of INITIAL_POSTS) {
-      tasks.push(setDoc(doc(db, 'posts', post.id), stripUndefined(post)));
-    }
-    for (const slide of INITIAL_PROMO_SLIDES) {
-      tasks.push(
-        setDoc(
-          doc(db, 'promoSlides', slide.id),
-          stripUndefined({ ...slide, published: slide.published !== false })
-        )
-      );
-    }
-    for (const ad of INITIAL_AD_BANNERS) {
-      tasks.push(setDoc(doc(db, 'adBanners', ad.id), stripUndefined({ ...ad, isPublic: true })));
-    }
-    for (const bus of INITIAL_BUS_SCHEDULES) {
-      tasks.push(setDoc(doc(db, 'busSchedules', bus.id), stripUndefined({ ...bus, isPublic: true })));
-    }
-    for (const stop of INITIAL_DOLMUS_STOPS) {
-      tasks.push(setDoc(doc(db, 'dolmusStops', stop.id), stripUndefined({ ...stop, isPublic: true })));
-    }
-    BOARD_MEMBERS.forEach((bm, idx) => {
-      const id = bm.id || `bm-${idx + 1}`;
-      tasks.push(
-        setDoc(doc(db, 'boardMembers', id), stripUndefined({ ...bm, id, isPublic: true }))
-      );
-    });
-    IMPORTANT_PHONES.forEach((ph, idx) => {
-      const id = ph.id || `ph-${idx + 1}`;
-      tasks.push(
-        setDoc(doc(db, 'importantPhones', id), stripUndefined({ ...ph, id, isPublic: true }))
-      );
-    });
-    for (const story of CULTURE_STORIES) {
-      tasks.push(
-        setDoc(doc(db, 'cultureStories', story.id), stripUndefined({ ...story, isPublic: true }))
-      );
-    }
-    for (const photo of INITIAL_GALLERY_PHOTOS) {
-      tasks.push(
-        setDoc(
-          doc(db, 'galleryPhotos', photo.id),
-          stripUndefined({ ...photo, approvalStatus: photo.approvalStatus || 'approved' })
-        )
-      );
-    }
-    INITIAL_LUGAT.forEach((entry, idx) => {
-      const id = entry.id || `lug-${idx + 1}`;
-      tasks.push(
-        setDoc(
-          doc(db, 'lugatEntries', id),
-          stripUndefined({ ...entry, id, approvalStatus: entry.approvalStatus || 'approved' })
-        )
-      );
-    });
-    for (const notif of INITIAL_NOTIFICATIONS) {
-      const isBroadcast =
-        notif.targetTab !== 'dashboard' && !notif.recipientPhone && !notif.recipientMemberId;
-      tasks.push(
-        setDoc(
-          doc(db, 'notifications', notif.id),
-          stripUndefined({ ...notif, isBroadcast })
-        )
-      );
-    }
-
-    tasks.push(
-      setDoc(doc(db, 'appSettings', 'aboutConfig'), stripUndefined({ ...INITIAL_ABOUT_CONFIG, isPublic: true })),
-      setDoc(doc(db, 'appSettings', 'youtubeConfig'), stripUndefined({ ...DEFAULT_YOUTUBE_CONFIG, isPublic: true })),
-      setDoc(doc(db, 'appSettings', 'socialMedia'), stripUndefined({ ...DEFAULT_SOCIAL_MEDIA_CONFIG, isPublic: true })),
-      setDoc(doc(db, 'appSettings', 'bankTransferInfo'), stripUndefined({ ...ASSOCIATION_BANK_INFO, isPublic: true })),
-      setDoc(doc(db, 'appSettings', 'volunteerAreas'), stripUndefined({ areas: INITIAL_VOLUNTEER_AREAS, isPublic: true }))
-    );
-
-    // Seed initial sample members (only if not yet present)
-    for (const mem of INITIAL_MEMBERS) {
-      const rawPw = mem.password || '123456';
-      const phoneKey = await computePhoneKey(mem.phone);
-      const authKey = await computeAuthKey(mem.phone, rawPw);
-      const passwordHash = await computePasswordHash(mem.phone, rawPw);
-      const safeMemId = sanitizeFirestoreId(mem.id);
-      const existingSnap = await getDoc(doc(db, 'members', safeMemId));
-      if (!existingSnap.exists()) {
-        tasks.push(
-          setDoc(
-            doc(db, 'members', safeMemId),
-            stripUndefined({
-              id: safeMemId,
-              fullName: mem.fullName,
-              firstName: mem.firstName,
-              lastName: mem.lastName,
-              phone: mem.phone,
-              passwordHash,
-              authKey,
-              phoneKey,
-              neighborhood: mem.neighborhood,
-              villageAddress: mem.villageAddress,
-              adanaAddress: mem.adanaAddress,
-              role: mem.role,
-              status: mem.status,
-              joinedDate: mem.joinedDate,
-              avatar: safeAvatarForFirestore(mem.avatar),
-              readAnnouncementIds: [],
-              serverCreatedAt: serverTimestamp(),
-            })
-          ),
-          setDoc(
-            doc(db, 'memberAuth', authKey),
-            stripUndefined({
-              memberId: safeMemId,
-              authKey,
-              phoneKey,
-              fullName: mem.fullName,
-              firstName: mem.firstName,
-              lastName: mem.lastName,
-              phone: mem.phone,
-              neighborhood: mem.neighborhood,
-              villageAddress: mem.villageAddress,
-              adanaAddress: mem.adanaAddress,
-              role: mem.role,
-              status: mem.status,
-              joinedDate: mem.joinedDate,
-              avatar: safeAvatarForFirestore(mem.avatar),
-              readAnnouncementIds: [],
-              serverCreatedAt: serverTimestamp(),
-            })
-          ),
-          setDoc(doc(db, 'memberPhones', phoneKey), {
-            memberId: safeMemId,
-            serverCreatedAt: serverTimestamp(),
-          }),
-          setDoc(doc(db, 'memberStatus', safeMemId), {
-            memberId: safeMemId,
-            role: mem.role,
-            status: mem.status,
-          })
-        );
-      }
-    }
-
-    await Promise.all(tasks);
-    await setDoc(seedRef, {
-      seededAt: new Date().toISOString(),
-      isPublic: true,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'appSettings/seedState', { rethrow: false });
-  } finally {
-    seedingInProgress = false;
-  }
+  await apiRequest('/api/public/bootstrap');
 }
 
 export interface FirestoreSyncCallbacks {
@@ -949,7 +797,6 @@ export interface FirestoreSyncCallbacks {
   onSocialMedia: (cfg: SocialMediaConfig) => void;
   onBankTransferInfo: (cfg: BankTransferConfig) => void;
   onVolunteerAreas: (areas: string[]) => void;
-  // Admin-only streams
   onMembers?: (items: MemberRecord[]) => void;
   onOrders?: (items: OrderRecord[]) => void;
   onEventApplications?: (items: EventApplication[]) => void;
@@ -959,335 +806,251 @@ export interface FirestoreSyncCallbacks {
   onVolunteers?: (items: VolunteerApplication[]) => void;
   onReports?: (items: ReportRecord[]) => void;
   onScheduledNotifications?: (items: ScheduledNotificationRecord[]) => void;
+  onMemberSelf?: (member: MemberRecord) => void;
+}
+
+interface BootstrapPayload {
+  announcements?: AnnouncementItem[];
+  posts?: CommunityPost[];
+  products?: StoreProduct[];
+  lugatEntries?: LugatEntry[];
+  notifications?: AppNotification[];
+  promoSlides?: PromoSlide[];
+  adBanners?: AdBannerItem[];
+  busSchedules?: BusScheduleRow[];
+  dolmusStops?: DolmusStopRecord[];
+  boardMembers?: BoardMember[];
+  importantPhones?: ImportantPhone[];
+  cultureStories?: CultureStory[];
+  galleryPhotos?: GalleryPhoto[];
+  members?: MemberRecord[];
+  orders?: OrderRecord[];
+  eventApplications?: EventApplication[];
+  jobApplications?: JobApplicationRecord[];
+  contactMessages?: ContactMessageRecord[];
+  aidRequests?: AidRequestRecord[];
+  volunteers?: VolunteerApplication[];
+  reports?: ReportRecord[];
+  scheduledNotifications?: ScheduledNotificationRecord[];
+  settings?: {
+    aboutConfig?: AboutConfig;
+    youtubeConfig?: YouTubeConfig;
+    socialMedia?: SocialMediaConfig;
+    bankTransferInfo?: BankTransferConfig;
+    volunteerAreas?: { areas?: string[] };
+  };
+}
+
+interface MemberBootstrapPayload {
+  member?: MemberRecord | null;
+  orders?: OrderRecord[];
+  notifications?: AppNotification[];
+  ownCollections?: {
+    eventApplications?: EventApplication[];
+    jobApplications?: JobApplicationRecord[];
+    contactMessages?: ContactMessageRecord[];
+    aidRequests?: AidRequestRecord[];
+    volunteers?: VolunteerApplication[];
+  };
 }
 
 export function subscribePublicCollections(
   isAdmin: boolean,
   callbacks: FirestoreSyncCallbacks
-): Unsubscribe {
-  const unsubs: Unsubscribe[] = [];
+): () => void {
+  let cancelled = false;
 
-  const annQuery = isAdmin
-    ? collection(db, 'announcements')
-    : query(
-        collection(db, 'announcements'),
-        where('published', '==', true),
-        where('approvalStatus', '==', 'approved')
+  const applyPayload = (data: BootstrapPayload) => {
+    if (cancelled) return;
+    if (Array.isArray(data.announcements) && data.announcements.length > 0) {
+      callbacks.onAnnouncements(
+        data.announcements.map((a) => ({
+          ...a,
+          image: a.image ? resolveLocalAssetUrl(a.image) : undefined,
+        }))
       );
-  unsubs.push(
-    onSnapshot(
-      annQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onAnnouncements(snap.docs.map((d) => d.data() as AnnouncementItem));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'announcements', { rethrow: false })
-    )
-  );
+    }
+    if (Array.isArray(data.posts) && data.posts.length > 0) {
+      callbacks.onPosts(
+        data.posts.map((p) => ({
+          ...p,
+          authorAvatar: resolveLocalAssetUrl(p.authorAvatar, MEMBER_AVATAR_IMAGE),
+          image: p.image ? resolveLocalAssetUrl(p.image) : undefined,
+        }))
+      );
+    }
+    if (Array.isArray(data.products) && data.products.length > 0) {
+      callbacks.onProducts(
+        data.products.map((prod) => ({
+          ...prod,
+          image: prod.image ? resolveLocalAssetUrl(prod.image) : undefined,
+        }))
+      );
+    }
+    if (Array.isArray(data.promoSlides) && data.promoSlides.length > 0) {
+      callbacks.onPromoSlides(data.promoSlides);
+    }
+    if (Array.isArray(data.adBanners) && data.adBanners.length > 0) {
+      callbacks.onAdBanners(data.adBanners);
+    }
+    if (Array.isArray(data.busSchedules) && data.busSchedules.length > 0) {
+      callbacks.onBusSchedules(data.busSchedules);
+    }
+    if (Array.isArray(data.dolmusStops) && data.dolmusStops.length > 0) {
+      callbacks.onDolmusStops(data.dolmusStops);
+    }
+    if (Array.isArray(data.boardMembers) && data.boardMembers.length > 0) {
+      callbacks.onBoardMembers(data.boardMembers);
+    }
+    if (Array.isArray(data.importantPhones) && data.importantPhones.length > 0) {
+      callbacks.onImportantPhones(data.importantPhones);
+    }
+    if (Array.isArray(data.cultureStories) && data.cultureStories.length > 0) {
+      callbacks.onCultureStories(data.cultureStories);
+    }
+    if (Array.isArray(data.galleryPhotos) && data.galleryPhotos.length > 0) {
+      callbacks.onGalleryPhotos(
+        data.galleryPhotos.map((g) => ({
+          ...g,
+          image: resolveLocalAssetUrl(g.image) || g.image,
+        }))
+      );
+    }
+    if (Array.isArray(data.lugatEntries) && data.lugatEntries.length > 0) {
+      callbacks.onLugatEntries(data.lugatEntries);
+    }
+    if (Array.isArray(data.notifications) && data.notifications.length > 0) {
+      callbacks.onNotifications(data.notifications);
+    }
 
-  const postsQuery = isAdmin
-    ? collection(db, 'posts')
-    : query(collection(db, 'posts'), where('approvalStatus', '==', 'approved'));
-  unsubs.push(
-    onSnapshot(
-      postsQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onPosts(snap.docs.map((d) => d.data() as CommunityPost));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'posts', { rethrow: false })
-    )
-  );
+    if (data.settings?.aboutConfig) callbacks.onAboutConfig(data.settings.aboutConfig);
+    if (data.settings?.youtubeConfig) callbacks.onYoutubeConfig(data.settings.youtubeConfig);
+    if (data.settings?.socialMedia) callbacks.onSocialMedia(data.settings.socialMedia);
+    if (data.settings?.bankTransferInfo) {
+      callbacks.onBankTransferInfo(data.settings.bankTransferInfo);
+    }
+    if (Array.isArray(data.settings?.volunteerAreas?.areas)) {
+      callbacks.onVolunteerAreas(data.settings.volunteerAreas.areas.map(String));
+    }
 
-  const prodQuery = isAdmin
-    ? collection(db, 'products')
-    : query(collection(db, 'products'), where('isPublic', '==', true));
-  unsubs.push(
-    onSnapshot(
-      prodQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onProducts(snap.docs.map((d) => d.data() as StoreProduct));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'products', { rethrow: false })
-    )
-  );
+    if (isAdmin) {
+      if (Array.isArray(data.members) && callbacks.onMembers) {
+        callbacks.onMembers(
+          data.members.map((m) => ({
+            ...m,
+            avatar: m.avatar ? resolveLocalAssetUrl(m.avatar, MEMBER_AVATAR_IMAGE) : undefined,
+          }))
+        );
+      }
+      if (Array.isArray(data.orders) && callbacks.onOrders) {
+        callbacks.onOrders(data.orders);
+      }
+      if (Array.isArray(data.eventApplications) && callbacks.onEventApplications) {
+        callbacks.onEventApplications(data.eventApplications);
+      }
+      if (Array.isArray(data.jobApplications) && callbacks.onJobApplications) {
+        callbacks.onJobApplications(data.jobApplications);
+      }
+      if (Array.isArray(data.contactMessages) && callbacks.onContactMessages) {
+        callbacks.onContactMessages(data.contactMessages);
+      }
+      if (Array.isArray(data.aidRequests) && callbacks.onAidRequests) {
+        callbacks.onAidRequests(data.aidRequests);
+      }
+      if (Array.isArray(data.volunteers) && callbacks.onVolunteers) {
+        callbacks.onVolunteers(data.volunteers);
+      }
+      if (Array.isArray(data.reports) && callbacks.onReports) {
+        callbacks.onReports(data.reports);
+      }
+      if (Array.isArray(data.scheduledNotifications) && callbacks.onScheduledNotifications) {
+        callbacks.onScheduledNotifications(data.scheduledNotifications);
+      }
+    }
+  };
 
-  const slidesQuery = isAdmin
-    ? collection(db, 'promoSlides')
-    : query(collection(db, 'promoSlides'), where('published', '==', true));
-  unsubs.push(
-    onSnapshot(
-      slidesQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onPromoSlides(snap.docs.map((d) => d.data() as PromoSlide));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'promoSlides', { rethrow: false })
-    )
-  );
+  const syncOnce = async () => {
+    if (cancelled) return;
+    if (isAdmin) {
+      const adminRes = await apiRequest<BootstrapPayload>('/api/admin/bootstrap', {
+        requireToken: true,
+      });
+      if (adminRes.ok && adminRes.data) {
+        applyPayload(adminRes.data);
+        return;
+      }
+    }
 
-  const adsQuery = isAdmin
-    ? collection(db, 'adBanners')
-    : query(collection(db, 'adBanners'), where('isPublic', '==', true));
-  unsubs.push(
-    onSnapshot(
-      adsQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onAdBanners(snap.docs.map((d) => d.data() as AdBannerItem));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'adBanners', { rethrow: false })
-    )
-  );
+    const pubRes = await apiRequest<BootstrapPayload>('/api/public/bootstrap');
+    if (pubRes.ok && pubRes.data) {
+      applyPayload(pubRes.data);
+    }
 
-  const busQuery = isAdmin
-    ? collection(db, 'busSchedules')
-    : query(collection(db, 'busSchedules'), where('isPublic', '==', true));
-  unsubs.push(
-    onSnapshot(
-      busQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onBusSchedules(snap.docs.map((d) => d.data() as BusScheduleRow));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'busSchedules', { rethrow: false })
-    )
-  );
-
-  const dolmusQuery = isAdmin
-    ? collection(db, 'dolmusStops')
-    : query(collection(db, 'dolmusStops'), where('isPublic', '==', true));
-  unsubs.push(
-    onSnapshot(
-      dolmusQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onDolmusStops(snap.docs.map((d) => d.data() as DolmusStopRecord));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'dolmusStops', { rethrow: false })
-    )
-  );
-
-  const boardQuery = isAdmin
-    ? collection(db, 'boardMembers')
-    : query(collection(db, 'boardMembers'), where('isPublic', '==', true));
-  unsubs.push(
-    onSnapshot(
-      boardQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onBoardMembers(snap.docs.map((d) => d.data() as BoardMember));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'boardMembers', { rethrow: false })
-    )
-  );
-
-  const phonesQuery = isAdmin
-    ? collection(db, 'importantPhones')
-    : query(collection(db, 'importantPhones'), where('isPublic', '==', true));
-  unsubs.push(
-    onSnapshot(
-      phonesQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onImportantPhones(snap.docs.map((d) => d.data() as ImportantPhone));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'importantPhones', { rethrow: false })
-    )
-  );
-
-  const cultureQuery = isAdmin
-    ? collection(db, 'cultureStories')
-    : query(collection(db, 'cultureStories'), where('isPublic', '==', true));
-  unsubs.push(
-    onSnapshot(
-      cultureQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onCultureStories(snap.docs.map((d) => d.data() as CultureStory));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'cultureStories', { rethrow: false })
-    )
-  );
-
-  const galleryQuery = isAdmin
-    ? collection(db, 'galleryPhotos')
-    : query(collection(db, 'galleryPhotos'), where('approvalStatus', '==', 'approved'));
-  unsubs.push(
-    onSnapshot(
-      galleryQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onGalleryPhotos(snap.docs.map((d) => d.data() as GalleryPhoto));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'galleryPhotos', { rethrow: false })
-    )
-  );
-
-  const lugatQuery = isAdmin
-    ? collection(db, 'lugatEntries')
-    : query(collection(db, 'lugatEntries'), where('approvalStatus', '==', 'approved'));
-  unsubs.push(
-    onSnapshot(
-      lugatQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onLugatEntries(snap.docs.map((d) => d.data() as LugatEntry));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'lugatEntries', { rethrow: false })
-    )
-  );
-
-  const notifQuery = isAdmin
-    ? collection(db, 'notifications')
-    : query(collection(db, 'notifications'), where('isBroadcast', '==', true));
-  unsubs.push(
-    onSnapshot(
-      notifQuery,
-      (snap) => {
-        if (!snap.empty) {
-          callbacks.onNotifications(snap.docs.map((d) => d.data() as AppNotification));
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'notifications', { rethrow: false })
-    )
-  );
-
-  const settingsQuery = isAdmin
-    ? collection(db, 'appSettings')
-    : query(collection(db, 'appSettings'), where('isPublic', '==', true));
-  unsubs.push(
-    onSnapshot(
-      settingsQuery,
-      (snap) => {
-        snap.docs.forEach((d) => {
-          const data = d.data() as Record<string, unknown>;
-          if (d.id === 'aboutConfig') callbacks.onAboutConfig(data as unknown as AboutConfig);
-          if (d.id === 'youtubeConfig') callbacks.onYoutubeConfig(data as unknown as YouTubeConfig);
-          if (d.id === 'socialMedia') callbacks.onSocialMedia(data as unknown as SocialMediaConfig);
-          if (d.id === 'bankTransferInfo') callbacks.onBankTransferInfo(data as unknown as BankTransferConfig);
-          if (d.id === 'volunteerAreas' && Array.isArray(data.areas)) {
-            callbacks.onVolunteerAreas(data.areas.map(String));
-          }
+    if (!isAdmin) {
+      const token = await getActiveAuthToken();
+      if (token) {
+        const memRes = await apiRequest<MemberBootstrapPayload>('/api/member/bootstrap', {
+          requireToken: true,
         });
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'appSettings', { rethrow: false })
-    )
-  );
+        if (memRes.ok && memRes.data) {
+          if (memRes.data.member && callbacks.onMemberSelf) {
+            callbacks.onMemberSelf({
+              ...memRes.data.member,
+              avatar: memRes.data.member.avatar
+                ? resolveLocalAssetUrl(memRes.data.member.avatar, MEMBER_AVATAR_IMAGE)
+                : undefined,
+            });
+          }
+          if (Array.isArray(memRes.data.orders) && callbacks.onOrders) {
+            callbacks.onOrders(memRes.data.orders);
+          }
+          if (Array.isArray(memRes.data.notifications) && memRes.data.notifications.length > 0) {
+            callbacks.onNotifications(memRes.data.notifications);
+          }
+          const ownCols = memRes.data.ownCollections;
+          if (ownCols) {
+            if (Array.isArray(ownCols.eventApplications) && ownCols.eventApplications.length > 0 && callbacks.onEventApplications) {
+              callbacks.onEventApplications(ownCols.eventApplications);
+            }
+            if (Array.isArray(ownCols.jobApplications) && ownCols.jobApplications.length > 0 && callbacks.onJobApplications) {
+              callbacks.onJobApplications(ownCols.jobApplications);
+            }
+            if (Array.isArray(ownCols.contactMessages) && ownCols.contactMessages.length > 0 && callbacks.onContactMessages) {
+              callbacks.onContactMessages(ownCols.contactMessages);
+            }
+            if (Array.isArray(ownCols.aidRequests) && ownCols.aidRequests.length > 0 && callbacks.onAidRequests) {
+              callbacks.onAidRequests(ownCols.aidRequests);
+            }
+            if (Array.isArray(ownCols.volunteers) && ownCols.volunteers.length > 0 && callbacks.onVolunteers) {
+              callbacks.onVolunteers(ownCols.volunteers);
+            }
+          }
+        }
+      }
+    }
+  };
 
-  if (isAdmin) {
-    if (callbacks.onMembers) {
-      const cb = callbacks.onMembers;
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'members'),
-          (snap) => cb(snap.docs.map((d) => d.data() as MemberRecord)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'members', { rethrow: false })
-        )
-      );
+  void syncOnce();
+  const timer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      void syncOnce();
     }
-    if (callbacks.onOrders) {
-      const cb = callbacks.onOrders;
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'orders'),
-          (snap) => cb(snap.docs.map((d) => d.data() as OrderRecord)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'orders', { rethrow: false })
-        )
-      );
+  }, 8000);
+
+  const onFocusOrVisible = () => {
+    if (document.visibilityState === 'visible') {
+      void syncOnce();
     }
-    if (callbacks.onEventApplications) {
-      const cb = callbacks.onEventApplications;
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'eventApplications'),
-          (snap) => cb(snap.docs.map((d) => d.data() as EventApplication)),
-          (err) =>
-            handleFirestoreError(err, OperationType.LIST, 'eventApplications', { rethrow: false })
-        )
-      );
-    }
-    if (callbacks.onJobApplications) {
-      const cb = callbacks.onJobApplications;
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'jobApplications'),
-          (snap) => cb(snap.docs.map((d) => d.data() as JobApplicationRecord)),
-          (err) =>
-            handleFirestoreError(err, OperationType.LIST, 'jobApplications', { rethrow: false })
-        )
-      );
-    }
-    if (callbacks.onContactMessages) {
-      const cb = callbacks.onContactMessages;
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'contactMessages'),
-          (snap) => cb(snap.docs.map((d) => d.data() as ContactMessageRecord)),
-          (err) =>
-            handleFirestoreError(err, OperationType.LIST, 'contactMessages', { rethrow: false })
-        )
-      );
-    }
-    if (callbacks.onAidRequests) {
-      const cb = callbacks.onAidRequests;
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'aidRequests'),
-          (snap) => cb(snap.docs.map((d) => d.data() as AidRequestRecord)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'aidRequests', { rethrow: false })
-        )
-      );
-    }
-    if (callbacks.onVolunteers) {
-      const cb = callbacks.onVolunteers;
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'volunteers'),
-          (snap) => cb(snap.docs.map((d) => d.data() as VolunteerApplication)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'volunteers', { rethrow: false })
-        )
-      );
-    }
-    if (callbacks.onReports) {
-      const cb = callbacks.onReports;
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'reports'),
-          (snap) => cb(snap.docs.map((d) => d.data() as ReportRecord)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'reports', { rethrow: false })
-        )
-      );
-    }
-    if (callbacks.onScheduledNotifications) {
-      const cb = callbacks.onScheduledNotifications;
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'scheduledNotifications'),
-          (snap) => cb(snap.docs.map((d) => d.data() as ScheduledNotificationRecord)),
-          (err) =>
-            handleFirestoreError(err, OperationType.LIST, 'scheduledNotifications', {
-              rethrow: false,
-            })
-        )
-      );
-    }
-  }
+  };
+  window.addEventListener('focus', onFocusOrVisible);
+  document.addEventListener('visibilitychange', onFocusOrVisible);
 
   return () => {
-    unsubs.forEach((u) => u());
+    cancelled = true;
+    window.clearInterval(timer);
+    window.removeEventListener('focus', onFocusOrVisible);
+    document.removeEventListener('visibilitychange', onFocusOrVisible);
   };
 }
+
+export { computeAuthKey, computePasswordHash, computePhoneKey };
