@@ -6,16 +6,36 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   auth,
   computeAuthKey,
   computePasswordHash,
   computePhoneKey,
+  db,
   googleProvider,
+  normalizePhoneDigits,
   sanitizeFirestoreId,
+  sha256Hex,
+  stripUndefined,
 } from '../firebase';
-import { MEMBER_AVATAR_IMAGE, resolveLocalAssetUrl } from '../data/sihliData';
+import {
+  INITIAL_MEMBERS,
+  MEMBER_AVATAR_IMAGE,
+  resolveLocalAssetUrl,
+} from '../data/sihliData';
 import type {
   AboutConfig,
   AdBannerItem,
@@ -47,8 +67,14 @@ import type {
   YouTubeConfig,
 } from '../types/sihli';
 import {
+  buildDailyNotificationsForDay,
+  getIstanbulDateParts,
+  normalizeDailyNotificationConfig,
+} from '../utils/dailyNotifications';
+import {
   apiRequest,
   getActiveAuthToken,
+  isUnreachableApiResult,
   setApiSessionToken,
   WEB_APP_ORIGIN,
 } from './sihliApi';
@@ -60,6 +86,35 @@ export const ADMIN_BOOTSTRAP_EMAILS = [
 ];
 export const LEGACY_ADMIN_EMAIL = 'yonetici@sihli.org';
 export const WEB_ADMIN_DEV_URL = WEB_APP_ORIGIN;
+const VALID_ADMIN_PASS_DIGESTS = new Set([
+  '8faa021612f3e5697220b208409b87b91527c8fb55876877eacf11abd5c75da9',
+  'a2f52ced4137fb89fd29ab18a8617336b31080705f88bf38b1f80d0239a0dcea',
+]);
+
+let memoryMemberAuthKey: string | null = (() => {
+  try {
+    return typeof window !== 'undefined'
+      ? window.sessionStorage.getItem('sihli-member-authkey-v1')
+      : null;
+  } catch {
+    return null;
+  }
+})();
+
+function setCachedMemberAuthKey(authKey: string | null): void {
+  memoryMemberAuthKey = authKey;
+  try {
+    if (typeof window !== 'undefined') {
+      if (authKey) {
+        window.sessionStorage.setItem('sihli-member-authkey-v1', authKey);
+      } else {
+        window.sessionStorage.removeItem('sihli-member-authkey-v1');
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export interface GoogleAuthAttemptResult {
   ok: boolean;
@@ -102,7 +157,7 @@ async function checkGoogleAuthEnvironment(): Promise<{
       isIframe: false,
       standaloneUrl: WEB_ADMIN_DEV_URL,
       reason:
-        "Android APK içindeki yerel WebView'da Google giriş penceresi açılamıyor. Yönetici doğrulaması için aşağıdaki düğmeyle web adresini Chrome'da açıp Google hesabınızla giriş yapın.",
+        "Android APK içindeki yerel WebView'da Google giriş penceresi açılamıyor. Yönetici girişi için aşağıdaki yönetici e-posta/kullanıcı adı ve şifre alanını kullanabilir veya web adresini Chrome'da açabilirsiniz.",
     };
   }
 
@@ -220,7 +275,11 @@ function formatGooglePopupError(err: unknown, isIframe: boolean): GoogleAuthAtte
 export function isBootstrapAdminEmail(email?: string | null): boolean {
   if (!email) return false;
   const lower = email.trim().toLowerCase();
-  return ADMIN_BOOTSTRAP_EMAILS.includes(lower) || lower === LEGACY_ADMIN_EMAIL;
+  return (
+    ADMIN_BOOTSTRAP_EMAILS.includes(lower) ||
+    lower === LEGACY_ADMIN_EMAIL ||
+    lower === 'yonetici'
+  );
 }
 
 export async function checkIsFirebaseAdmin(user: User | null): Promise<boolean> {
@@ -250,7 +309,7 @@ export async function signInAdminWithGoogle(): Promise<GoogleAuthAttemptResult> 
         error: `Bu Google hesabı (${cred.user.email || 'bilinmiyor'}) yönetici yetkisine sahip değil. Lütfen ${ADMIN_BOOTSTRAP_EMAIL} hesabıyla giriş yapın.`,
       };
     }
-    await apiRequest('/api/auth/google-session', { method: 'POST' });
+    await apiRequest('/api/auth/google-session', { method: 'POST' }).catch(() => undefined);
     return { ok: true, user: cred.user };
   } catch (err) {
     return formatGooglePopupError(err, envCheck.isIframe);
@@ -261,15 +320,22 @@ export async function signInAdminWithPassword(
   email: string,
   password: string
 ): Promise<{ ok: boolean; user?: User; session?: UserSession; error?: string }> {
-  try {
-    const cred = await signInWithEmailAndPassword(auth, email.trim(), password.trim());
-    const isAdmin = await checkIsFirebaseAdmin(cred.user);
-    if (isAdmin) {
-      await apiRequest('/api/auth/google-session', { method: 'POST' });
-      return { ok: true, user: cred.user };
+  const trimmedEmail = email.trim();
+  const lowerEmail = trimmedEmail.toLowerCase();
+  const normalizedAdminEmail = lowerEmail === 'yonetici' ? LEGACY_ADMIN_EMAIL : lowerEmail;
+  const trimmedPassword = password.trim();
+
+  if (trimmedEmail.includes('@')) {
+    try {
+      const cred = await signInWithEmailAndPassword(auth, trimmedEmail, trimmedPassword);
+      const isAdmin = await checkIsFirebaseAdmin(cred.user);
+      if (isAdmin) {
+        await apiRequest('/api/auth/google-session', { method: 'POST' }).catch(() => undefined);
+        return { ok: true, user: cred.user };
+      }
+    } catch {
+      // Fallback to backend / local admin credential login (e.g. yonetici@sihli.org)
     }
-  } catch {
-    // Fallback to backend admin credential login (e.g. yonetici@sihli.org)
   }
 
   const res = await apiRequest<{
@@ -279,12 +345,41 @@ export async function signInAdminWithPassword(
     error?: string;
   }>('/api/auth/admin-login', {
     method: 'POST',
-    body: { email: email.trim(), password: password.trim() },
+    body: { email: normalizedAdminEmail, password: trimmedPassword },
   });
 
   if (res.ok && res.data?.ok && res.data.token && res.data.session) {
     setApiSessionToken(res.data.token);
     return { ok: true, session: res.data.session };
+  }
+
+  if (isUnreachableApiResult(res)) {
+    const digest = await sha256Hex(`sihli-admin-v1:${trimmedPassword}`);
+    if (normalizedAdminEmail === LEGACY_ADMIN_EMAIL && VALID_ADMIN_PASS_DIGESTS.has(digest)) {
+      return {
+        ok: true,
+        session: {
+          role: 'admin',
+          fullName: 'Mehmet Yılmaz',
+          firstName: 'Mehmet',
+          lastName: 'Yılmaz',
+          phone: '0532 555 12 34',
+          neighborhood: 'Yukarı Mahalle',
+          villageAddress: 'Şıhlı Köyü, Yukarı Mahalle No: 12',
+          adanaAddress: 'Akçatur Cad. No: 8, Seyhan / Adana',
+          status: 'Aktif',
+          avatar: MEMBER_AVATAR_IMAGE,
+        },
+      };
+    }
+  }
+
+  if (ADMIN_BOOTSTRAP_EMAILS.includes(normalizedAdminEmail)) {
+    return {
+      ok: false,
+      error:
+        'Bu e-posta ile şifre girişi tamamlanamadı. Google hesabınızla doğrulamak için yukarıdaki "Google ile Yönetici Girişi" butonunu kullanın veya yönetici hesabıyla giriş yapın.',
+    };
   }
 
   return {
@@ -314,6 +409,7 @@ export async function signInMemberWithGoogle(): Promise<GoogleAuthAttemptResult>
 
 export function clearBackendSessionToken(): void {
   setApiSessionToken(null);
+  setCachedMemberAuthKey(null);
 }
 
 function safeAvatarForBackend(avatar?: string): string | undefined {
@@ -321,6 +417,91 @@ function safeAvatarForBackend(avatar?: string): string | undefined {
   const trimmed = avatar.trim();
   if (trimmed.length > 240000) return undefined;
   return trimmed;
+}
+
+async function mirrorMemberRegistrationToFirestore(params: {
+  memberId: string;
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  phone: string;
+  phoneKey: string;
+  authKey: string;
+  passwordHash: string;
+  neighborhood: string;
+  villageAddress?: string;
+  adanaAddress?: string;
+  joinedDate: string;
+  avatar?: string;
+}): Promise<void> {
+  const {
+    memberId,
+    firstName,
+    lastName,
+    fullName,
+    phone,
+    phoneKey,
+    authKey,
+    passwordHash,
+    neighborhood,
+    villageAddress,
+    adanaAddress,
+    joinedDate,
+    avatar,
+  } = params;
+
+  const memberDocPayload = stripUndefined({
+    id: memberId,
+    fullName,
+    firstName: firstName || undefined,
+    lastName: lastName || undefined,
+    phone,
+    passwordHash,
+    authKey,
+    phoneKey,
+    neighborhood,
+    villageAddress: villageAddress || undefined,
+    adanaAddress: adanaAddress || undefined,
+    role: 'Üye',
+    status: 'Onay Bekliyor',
+    joinedDate,
+    avatar: safeAvatarForBackend(avatar),
+    readAnnouncementIds: [],
+    serverCreatedAt: serverTimestamp(),
+  });
+
+  const memberAuthPayload = stripUndefined({
+    memberId,
+    authKey,
+    phoneKey,
+    fullName,
+    firstName: firstName || undefined,
+    lastName: lastName || undefined,
+    phone,
+    neighborhood,
+    villageAddress: villageAddress || undefined,
+    adanaAddress: adanaAddress || undefined,
+    role: 'Üye',
+    status: 'Onay Bekliyor',
+    joinedDate,
+    avatar: safeAvatarForBackend(avatar),
+    readAnnouncementIds: [],
+    serverCreatedAt: serverTimestamp(),
+  });
+
+  await Promise.all([
+    setDoc(doc(db, 'memberPhones', phoneKey), {
+      memberId,
+      serverCreatedAt: serverTimestamp(),
+    }),
+    setDoc(doc(db, 'members', memberId), memberDocPayload),
+    setDoc(doc(db, 'memberAuth', authKey), memberAuthPayload),
+    setDoc(doc(db, 'memberStatus', memberId), {
+      memberId,
+      role: 'Üye',
+      status: 'Onay Bekliyor',
+    }),
+  ]);
 }
 
 export async function registerMemberInFirestore(payload: {
@@ -342,6 +523,10 @@ export async function registerMemberInFirestore(payload: {
 }> {
   const memberId = sanitizeFirestoreId(payload.id);
   const safeAvatar = safeAvatarForBackend(payload.avatar);
+  const phoneKey = await computePhoneKey(payload.phone);
+  const authKey = await computeAuthKey(payload.phone, payload.password);
+  const passwordHash = await computePasswordHash(payload.phone, payload.password);
+  const neighborhood = payload.villageAddress.trim() || 'Şıhlı';
 
   const res = await apiRequest<{
     ok: boolean;
@@ -362,6 +547,23 @@ export async function registerMemberInFirestore(payload: {
     if (res.data.token) {
       setApiSessionToken(res.data.token);
     }
+    setCachedMemberAuthKey(authKey);
+    void mirrorMemberRegistrationToFirestore({
+      memberId,
+      firstName: payload.firstName.trim(),
+      lastName: payload.lastName.trim(),
+      fullName: payload.fullName.trim(),
+      phone: payload.phone.trim(),
+      phoneKey,
+      authKey,
+      passwordHash,
+      neighborhood,
+      villageAddress: payload.villageAddress.trim(),
+      adanaAddress: payload.adanaAddress.trim(),
+      joinedDate: payload.joinedDate,
+      avatar: safeAvatar,
+    }).catch(() => undefined);
+
     return {
       ok: true,
       member: res.data.member,
@@ -372,10 +574,88 @@ export async function registerMemberInFirestore(payload: {
     };
   }
 
-  return {
-    ok: false,
-    error: res.error || 'Üyelik kaydı oluşturulamadı. Lütfen tekrar deneyin.',
-  };
+  if (!isUnreachableApiResult(res)) {
+    return {
+      ok: false,
+      error: res.error || 'Üyelik kaydı oluşturulamadı. Lütfen tekrar deneyin.',
+    };
+  }
+
+  // Fallback to direct Firebase Firestore (used by Android APK / external hosts)
+  try {
+    const existingPhone = await getDoc(doc(db, 'memberPhones', phoneKey));
+    if (existingPhone.exists()) {
+      return {
+        ok: false,
+        error:
+          'Bu telefon numarası zaten kayıtlı. "Üye Girişi" sekmesinden giriş yapabilirsiniz.',
+      };
+    }
+
+    await mirrorMemberRegistrationToFirestore({
+      memberId,
+      firstName: payload.firstName.trim(),
+      lastName: payload.lastName.trim(),
+      fullName: payload.fullName.trim(),
+      phone: payload.phone.trim(),
+      phoneKey,
+      authKey,
+      passwordHash,
+      neighborhood,
+      villageAddress: payload.villageAddress.trim(),
+      adanaAddress: payload.adanaAddress.trim(),
+      joinedDate: payload.joinedDate,
+      avatar: safeAvatar,
+    });
+
+    setCachedMemberAuthKey(authKey);
+
+    const createdMember: MemberRecord = {
+      id: memberId,
+      fullName: payload.fullName.trim(),
+      firstName: payload.firstName.trim() || undefined,
+      lastName: payload.lastName.trim() || undefined,
+      phone: payload.phone.trim(),
+      neighborhood,
+      villageAddress: payload.villageAddress.trim() || undefined,
+      adanaAddress: payload.adanaAddress.trim() || undefined,
+      role: 'Üye',
+      status: 'Onay Bekliyor',
+      joinedDate: payload.joinedDate,
+      avatar: resolveLocalAssetUrl(safeAvatar, MEMBER_AVATAR_IMAGE),
+      authKey,
+      phoneKey,
+      readAnnouncementIds: [],
+    };
+
+    const createdSession: UserSession = {
+      role: 'member',
+      fullName: createdMember.fullName,
+      firstName: createdMember.firstName,
+      lastName: createdMember.lastName,
+      phone: createdMember.phone,
+      neighborhood: createdMember.neighborhood,
+      villageAddress: createdMember.villageAddress,
+      adanaAddress: createdMember.adanaAddress,
+      status: 'Onay Bekliyor',
+      avatar: createdMember.avatar,
+      memberId,
+      authKey,
+      phoneKey,
+    };
+
+    return {
+      ok: true,
+      member: createdMember,
+      session: createdSession,
+    };
+  } catch {
+    return {
+      ok: false,
+      error:
+        'Üyelik kaydı oluşturulamadı. Lütfen internet bağlantınızı kontrol edip tekrar deneyin.',
+    };
+  }
 }
 
 export async function loginMemberFromFirestore(
@@ -404,6 +684,9 @@ export async function loginMemberFromFirestore(
     if (res.data.token) {
       setApiSessionToken(res.data.token);
     }
+    if (res.data.session.authKey) {
+      setCachedMemberAuthKey(res.data.session.authKey);
+    }
     return {
       ok: true,
       session: {
@@ -414,22 +697,146 @@ export async function loginMemberFromFirestore(
     };
   }
 
-  return {
-    ok: false,
-    foundPhoneButWrongPassword: Boolean(res.data?.foundPhoneButWrongPassword),
-    error: res.error || 'Giriş yapılamadı. Lütfen bilgilerinizi kontrol edin.',
-  };
+  if (!isUnreachableApiResult(res)) {
+    return {
+      ok: false,
+      foundPhoneButWrongPassword: Boolean(res.data?.foundPhoneButWrongPassword),
+      error: res.error || 'Giriş yapılamadı. Lütfen bilgilerinizi kontrol edin.',
+    };
+  }
+
+  // Fallback to direct Firebase Firestore (used by Android APK / external hosts)
+  try {
+    const authKey = await computeAuthKey(phone, password);
+    const phoneKey = await computePhoneKey(phone);
+    const authSnap = await getDoc(doc(db, 'memberAuth', authKey));
+
+    if (authSnap.exists()) {
+      const data = authSnap.data() as Record<string, unknown>;
+      const memberId = typeof data.memberId === 'string' ? data.memberId : '';
+      let liveStatus: 'Aktif' | 'Onaylandı' | 'Onay Bekliyor' =
+        data.status === 'Aktif' || data.status === 'Onaylandı' || data.status === 'Onay Bekliyor'
+          ? data.status
+          : 'Aktif';
+
+      if (memberId) {
+        try {
+          const statusSnap = await getDoc(doc(db, 'memberStatus', sanitizeFirestoreId(memberId)));
+          if (statusSnap.exists()) {
+            const st = statusSnap.data()?.status;
+            if (st === 'Aktif' || st === 'Onaylandı' || st === 'Onay Bekliyor') {
+              liveStatus = st;
+            }
+          }
+        } catch {
+          // Ignore optional live status lookup error
+        }
+      }
+
+      setCachedMemberAuthKey(authKey);
+      const role: 'member' | 'admin' = data.role === 'Yönetici' ? 'admin' : 'member';
+      const session: UserSession = {
+        role,
+        fullName: String(data.fullName || 'Dernek Üyesi'),
+        firstName: typeof data.firstName === 'string' ? data.firstName : undefined,
+        lastName: typeof data.lastName === 'string' ? data.lastName : undefined,
+        phone: String(data.phone || phone.trim()),
+        neighborhood: String(data.neighborhood || 'Şıhlı'),
+        villageAddress: typeof data.villageAddress === 'string' ? data.villageAddress : undefined,
+        adanaAddress: typeof data.adanaAddress === 'string' ? data.adanaAddress : undefined,
+        status: liveStatus,
+        avatar: resolveLocalAssetUrl(
+          typeof data.avatar === 'string' ? data.avatar : undefined,
+          MEMBER_AVATAR_IMAGE
+        ),
+        memberId: memberId || undefined,
+        authKey,
+        phoneKey,
+      };
+
+      const readIds = Array.isArray(data.readAnnouncementIds)
+        ? data.readAnnouncementIds.map(String)
+        : [];
+      return {
+        ok: true,
+        session,
+        readAnnouncementIds: readIds,
+      };
+    }
+
+    const phoneSnap = await getDoc(doc(db, 'memberPhones', phoneKey));
+    if (phoneSnap.exists()) {
+      return {
+        ok: false,
+        foundPhoneButWrongPassword: true,
+        error: 'Girdiğiniz şifre hatalı. Lütfen kontrol edip tekrar deneyin.',
+      };
+    }
+
+    // Check bundled initial members if Firestore wasn't seeded for that phone
+    const digits = normalizePhoneDigits(phone);
+    const seedMatch = INITIAL_MEMBERS.find((m) => normalizePhoneDigits(m.phone) === digits);
+    if (seedMatch) {
+      if ((seedMatch.password || '123456') !== password.trim()) {
+        return {
+          ok: false,
+          foundPhoneButWrongPassword: true,
+          error: 'Girdiğiniz şifre hatalı. Lütfen kontrol edip tekrar deneyin.',
+        };
+      }
+      setCachedMemberAuthKey(authKey);
+      return {
+        ok: true,
+        readAnnouncementIds: [],
+        session: {
+          role: seedMatch.role === 'Yönetici' ? 'admin' : 'member',
+          fullName: seedMatch.fullName,
+          firstName: seedMatch.firstName,
+          lastName: seedMatch.lastName,
+          phone: seedMatch.phone,
+          neighborhood: seedMatch.neighborhood,
+          villageAddress: seedMatch.villageAddress,
+          adanaAddress: seedMatch.adanaAddress,
+          status: seedMatch.status,
+          avatar: resolveLocalAssetUrl(seedMatch.avatar, MEMBER_AVATAR_IMAGE),
+          memberId: seedMatch.id,
+          authKey,
+          phoneKey,
+        },
+      };
+    }
+
+    return {
+      ok: false,
+      foundPhoneButWrongPassword: false,
+      error:
+        'Bu numara ile kayıtlı üyelik bulunamadı. Lütfen "Üye Ol" sekmesinden kayıt oluşturun.',
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Bağlantı kurulamadı. Lütfen internetinizi kontrol edip tekrar deneyin.',
+    };
+  }
 }
 
 export async function syncMemberReadAnnouncements(
-  _authKey: string,
+  authKey: string,
   readIds: string[]
 ): Promise<void> {
-  await apiRequest('/api/member/read-announcements', {
+  const limited = readIds.slice(0, 500);
+  const res = await apiRequest('/api/member/read-announcements', {
     method: 'PUT',
-    body: { readIds: readIds.slice(0, 500) },
+    body: { readIds: limited },
     requireToken: true,
   });
+  const effectiveKey = authKey || memoryMemberAuthKey;
+  if (isUnreachableApiResult(res) && effectiveKey) {
+    await updateDoc(doc(db, 'memberAuth', effectiveKey), {
+      readAnnouncementIds: limited,
+      serverUpdatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+  }
 }
 
 export async function fetchMemberStatus(
@@ -442,11 +849,24 @@ export async function fetchMemberStatus(
   if (st === 'Aktif' || st === 'Onaylandı' || st === 'Onay Bekliyor') {
     return st;
   }
+  if (isUnreachableApiResult(res)) {
+    try {
+      const snap = await getDoc(doc(db, 'memberStatus', safeId));
+      if (snap.exists()) {
+        const fsStatus = snap.data()?.status;
+        if (fsStatus === 'Aktif' || fsStatus === 'Onaylandı' || fsStatus === 'Onay Bekliyor') {
+          return fsStatus;
+        }
+      }
+    } catch {
+      // Ignore fallback error
+    }
+  }
   return null;
 }
 
 export async function syncMemberProfileSelf(
-  _authKey: string,
+  authKey: string,
   updates: Partial<{
     fullName: string;
     firstName: string;
@@ -458,14 +878,23 @@ export async function syncMemberProfileSelf(
     avatar: string;
   }>
 ): Promise<void> {
-  await apiRequest('/api/member/profile', {
+  const safeUpdates = {
+    ...updates,
+    avatar: updates.avatar ? safeAvatarForBackend(updates.avatar) : undefined,
+  };
+  const res = await apiRequest('/api/member/profile', {
     method: 'PUT',
-    body: {
-      ...updates,
-      avatar: updates.avatar ? safeAvatarForBackend(updates.avatar) : undefined,
-    },
+    body: safeUpdates,
     requireToken: true,
   });
+  const effectiveKey = authKey || memoryMemberAuthKey;
+  if (isUnreachableApiResult(res) && effectiveKey) {
+    const clean = stripUndefined({
+      ...safeUpdates,
+      serverUpdatedAt: serverTimestamp(),
+    });
+    await updateDoc(doc(db, 'memberAuth', effectiveKey), clean).catch(() => undefined);
+  }
 }
 
 export async function updateMemberPasswordRemote(
@@ -487,12 +916,45 @@ export async function updateMemberPasswordRemote(
     if (res.data.token) {
       setApiSessionToken(res.data.token);
     }
+    if (res.data.authKey) {
+      setCachedMemberAuthKey(res.data.authKey);
+    }
     return {
       ok: true,
       message: res.data.message || 'Şifreniz başarıyla güncellendi.',
       authKey: res.data.authKey,
     };
   }
+
+  if (isUnreachableApiResult(res) && memoryMemberAuthKey) {
+    try {
+      const currentSnap = await getDoc(doc(db, 'memberAuth', memoryMemberAuthKey));
+      if (currentSnap.exists()) {
+        const data = currentSnap.data() as Record<string, unknown>;
+        const phone = String(data.phone || '');
+        const expectedOldKey = await computeAuthKey(phone, currentPass);
+        if (expectedOldKey !== memoryMemberAuthKey) {
+          return { ok: false, message: 'Mevcut şifreniz hatalı. Lütfen kontrol edin.' };
+        }
+        const nextAuthKey = await computeAuthKey(phone, newPass);
+        const nextDoc = stripUndefined({
+          ...data,
+          authKey: nextAuthKey,
+          serverCreatedAt: serverTimestamp(),
+        });
+        await setDoc(doc(db, 'memberAuth', nextAuthKey), nextDoc);
+        setCachedMemberAuthKey(nextAuthKey);
+        return {
+          ok: true,
+          message: 'Şifreniz başarıyla güncellendi.',
+          authKey: nextAuthKey,
+        };
+      }
+    } catch {
+      // Fall through to error message
+    }
+  }
+
   return {
     ok: false,
     message: res.error || res.data?.message || 'Şifre güncellenemedi.',
@@ -505,6 +967,7 @@ export async function deleteMemberAccountRemote(): Promise<void> {
     requireToken: true,
   });
   setApiSessionToken(null);
+  setCachedMemberAuthKey(null);
 }
 
 export async function savePublicCatalogDoc(
@@ -514,14 +977,20 @@ export async function savePublicCatalogDoc(
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(docId);
   if (colName === 'products') {
-    await apiRequest(`/api/admin/products/${encodeURIComponent(safeId)}`, {
+    const res = await apiRequest(`/api/admin/products/${encodeURIComponent(safeId)}`, {
       method: 'PUT',
       body: { ...data, id: safeId, isPublic: true },
       requireToken: true,
     });
+    if (isUnreachableApiResult(res) && auth.currentUser) {
+      await setDoc(
+        doc(db, 'products', safeId),
+        stripUndefined({ ...data, id: safeId, isPublic: true })
+      ).catch(() => undefined);
+    }
     return;
   }
-  await apiRequest(
+  const res = await apiRequest(
     `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
     {
       method: 'PUT',
@@ -529,6 +998,12 @@ export async function savePublicCatalogDoc(
       requireToken: true,
     }
   );
+  if (isUnreachableApiResult(res) && auth.currentUser) {
+    await setDoc(
+      doc(db, colName, safeId),
+      stripUndefined({ ...data, id: safeId, isPublic: true })
+    ).catch(() => undefined);
+  }
 }
 
 export async function saveCollectionDoc(
@@ -546,12 +1021,23 @@ export async function saveCollectionDoc(
         requireToken: true,
       });
       if (subRes.ok) return;
+      if (isUnreachableApiResult(subRes)) {
+        await setDoc(doc(db, 'announcements', safeId), stripUndefined({ ...data, id: safeId })).catch(
+          () => undefined
+        );
+        return;
+      }
     }
-    await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
+    const adminRes = await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
       method: 'PUT',
       body: { ...data, id: safeId },
       requireToken: true,
     });
+    if (isUnreachableApiResult(adminRes) && auth.currentUser) {
+      await setDoc(doc(db, 'announcements', safeId), stripUndefined({ ...data, id: safeId })).catch(
+        () => undefined
+      );
+    }
     return;
   }
 
@@ -563,12 +1049,23 @@ export async function saveCollectionDoc(
         requireToken: true,
       });
       if (subRes.ok) return;
+      if (isUnreachableApiResult(subRes)) {
+        await setDoc(doc(db, 'posts', safeId), stripUndefined({ ...data, id: safeId })).catch(
+          () => undefined
+        );
+        return;
+      }
     }
-    await apiRequest(`/api/admin/posts/${encodeURIComponent(safeId)}`, {
+    const adminRes = await apiRequest(`/api/admin/posts/${encodeURIComponent(safeId)}`, {
       method: 'PUT',
       body: { ...data, id: safeId },
       requireToken: true,
     });
+    if (isUnreachableApiResult(adminRes) && auth.currentUser) {
+      await setDoc(doc(db, 'posts', safeId), stripUndefined({ ...data, id: safeId })).catch(
+        () => undefined
+      );
+    }
     return;
   }
 
@@ -580,12 +1077,25 @@ export async function saveCollectionDoc(
         requireToken: true,
       });
       if (subRes.ok) return;
+      if (isUnreachableApiResult(subRes)) {
+        await setDoc(
+          doc(db, 'lugatEntries', safeId),
+          stripUndefined({ ...data, id: safeId })
+        ).catch(() => undefined);
+        return;
+      }
     }
-    await apiRequest(`/api/admin/lugat/${encodeURIComponent(safeId)}`, {
+    const adminRes = await apiRequest(`/api/admin/lugat/${encodeURIComponent(safeId)}`, {
       method: 'PUT',
       body: { ...data, id: safeId },
       requireToken: true,
     });
+    if (isUnreachableApiResult(adminRes) && auth.currentUser) {
+      await setDoc(
+        doc(db, 'lugatEntries', safeId),
+        stripUndefined({ ...data, id: safeId })
+      ).catch(() => undefined);
+    }
     return;
   }
 
@@ -597,8 +1107,15 @@ export async function saveCollectionDoc(
         requireToken: true,
       });
       if (subRes.ok) return;
+      if (isUnreachableApiResult(subRes)) {
+        await setDoc(
+          doc(db, 'galleryPhotos', safeId),
+          stripUndefined({ ...data, id: safeId })
+        ).catch(() => undefined);
+        return;
+      }
     }
-    await apiRequest(
+    const adminRes = await apiRequest(
       `/api/admin/collection/galleryPhotos/${encodeURIComponent(safeId)}`,
       {
         method: 'PUT',
@@ -606,15 +1123,27 @@ export async function saveCollectionDoc(
         requireToken: true,
       }
     );
+    if (isUnreachableApiResult(adminRes) && auth.currentUser) {
+      await setDoc(
+        doc(db, 'galleryPhotos', safeId),
+        stripUndefined({ ...data, id: safeId })
+      ).catch(() => undefined);
+    }
     return;
   }
 
   if (colName === 'notifications') {
-    await apiRequest('/api/admin/notifications', {
+    const res = await apiRequest('/api/admin/notifications', {
       method: 'POST',
       body: { ...data, id: safeId },
       requireToken: true,
     });
+    if (isUnreachableApiResult(res) && auth.currentUser) {
+      await setDoc(
+        doc(db, 'notifications', safeId),
+        stripUndefined({ ...data, id: safeId })
+      ).catch(() => undefined);
+    }
     return;
   }
 
@@ -635,16 +1164,21 @@ export async function saveCollectionDoc(
       }
     );
     if (!adminRes.ok) {
-      await apiRequest(`/api/submissions/${encodeURIComponent(colName)}`, {
+      const subRes = await apiRequest(`/api/submissions/${encodeURIComponent(colName)}`, {
         method: 'POST',
         body: { ...data, id: safeId },
         requireToken: true,
       });
+      if (isUnreachableApiResult(subRes)) {
+        await setDoc(doc(db, colName, safeId), stripUndefined({ ...data, id: safeId })).catch(
+          () => undefined
+        );
+      }
     }
     return;
   }
 
-  await apiRequest(
+  const res = await apiRequest(
     `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
     {
       method: 'PUT',
@@ -652,54 +1186,60 @@ export async function saveCollectionDoc(
       requireToken: true,
     }
   );
+  if (isUnreachableApiResult(res) && auth.currentUser) {
+    await setDoc(doc(db, colName, safeId), stripUndefined({ ...data, id: safeId })).catch(
+      () => undefined
+    );
+  }
 }
 
 export async function deleteCollectionDoc(colName: string, docId: string): Promise<void> {
   const safeId = sanitizeFirestoreId(docId);
+  let res;
   if (colName === 'announcements') {
-    await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
+    res = await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
       method: 'DELETE',
       requireToken: true,
     });
-    return;
-  }
-  if (colName === 'posts') {
-    await apiRequest(`/api/admin/posts/${encodeURIComponent(safeId)}`, {
+  } else if (colName === 'posts') {
+    res = await apiRequest(`/api/admin/posts/${encodeURIComponent(safeId)}`, {
       method: 'DELETE',
       requireToken: true,
     });
-    return;
-  }
-  if (colName === 'products') {
-    await apiRequest(`/api/admin/products/${encodeURIComponent(safeId)}`, {
+  } else if (colName === 'products') {
+    res = await apiRequest(`/api/admin/products/${encodeURIComponent(safeId)}`, {
       method: 'DELETE',
       requireToken: true,
     });
-    return;
-  }
-  if (colName === 'lugatEntries') {
-    await apiRequest(`/api/admin/lugat/${encodeURIComponent(safeId)}`, {
+  } else if (colName === 'lugatEntries') {
+    res = await apiRequest(`/api/admin/lugat/${encodeURIComponent(safeId)}`, {
       method: 'DELETE',
       requireToken: true,
     });
-    return;
+  } else {
+    res = await apiRequest(
+      `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
+      {
+        method: 'DELETE',
+        requireToken: true,
+      }
+    );
   }
-  await apiRequest(
-    `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
-    {
-      method: 'DELETE',
-      requireToken: true,
-    }
-  );
+  if (isUnreachableApiResult(res) && auth.currentUser) {
+    await deleteDoc(doc(db, colName, safeId)).catch(() => undefined);
+  }
 }
 
 export async function updatePostLikesInFirestore(postId: string, likes: number): Promise<void> {
   const safeId = sanitizeFirestoreId(postId);
-  await apiRequest(`/api/posts/${encodeURIComponent(safeId)}/likes`, {
+  const res = await apiRequest(`/api/posts/${encodeURIComponent(safeId)}/likes`, {
     method: 'PUT',
     body: { likes },
     requireToken: true,
   });
+  if (isUnreachableApiResult(res)) {
+    await updateDoc(doc(db, 'posts', safeId), { likes }).catch(() => undefined);
+  }
 }
 
 export async function updatePostCommentsInFirestore(
@@ -707,11 +1247,14 @@ export async function updatePostCommentsInFirestore(
   comments: CommunityPost['comments']
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(postId);
-  await apiRequest(`/api/posts/${encodeURIComponent(safeId)}/comments`, {
+  const res = await apiRequest(`/api/posts/${encodeURIComponent(safeId)}/comments`, {
     method: 'PUT',
     body: { comments },
     requireToken: true,
   });
+  if (isUnreachableApiResult(res)) {
+    await updateDoc(doc(db, 'posts', safeId), { comments }).catch(() => undefined);
+  }
 }
 
 export async function updateAnnouncementRepliesInFirestore(
@@ -719,11 +1262,16 @@ export async function updateAnnouncementRepliesInFirestore(
   replies: AnnouncementItem['replies']
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(annId);
-  await apiRequest(`/api/announcements/${encodeURIComponent(safeId)}/replies`, {
+  const res = await apiRequest(`/api/announcements/${encodeURIComponent(safeId)}/replies`, {
     method: 'PUT',
     body: { replies: replies || [] },
     requireToken: true,
   });
+  if (isUnreachableApiResult(res)) {
+    await updateDoc(doc(db, 'announcements', safeId), { replies: replies || [] }).catch(
+      () => undefined
+    );
+  }
 }
 
 export async function saveAppSettingDoc(
@@ -731,11 +1279,18 @@ export async function saveAppSettingDoc(
   data: Record<string, unknown>
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(settingId);
-  await apiRequest(`/api/admin/settings/${encodeURIComponent(safeId)}`, {
+  const res = await apiRequest(`/api/admin/settings/${encodeURIComponent(safeId)}`, {
     method: 'PUT',
     body: data,
     requireToken: true,
   });
+  if (auth.currentUser) {
+    await setDoc(doc(db, 'appSettings', safeId), stripUndefined({ ...data, isPublic: true })).catch(
+      () => undefined
+    );
+  } else if (isUnreachableApiResult(res)) {
+    // Setting stays locally persisted when admin is not Google-authenticated
+  }
 }
 
 export async function updateMemberStatusByAdmin(
@@ -748,24 +1303,63 @@ export async function updateMemberStatusByAdmin(
     body: { status: newStatus },
     requireToken: true,
   });
+
+  if (auth.currentUser) {
+    await Promise.allSettled([
+      updateDoc(doc(db, 'members', safeId), {
+        status: newStatus,
+        serverUpdatedAt: serverTimestamp(),
+      }),
+      setDoc(doc(db, 'memberStatus', safeId), {
+        memberId: safeId,
+        role: member.role || 'Üye',
+        status: newStatus,
+      }),
+      member.authKey
+        ? updateDoc(doc(db, 'memberAuth', member.authKey), {
+            status: newStatus,
+            serverUpdatedAt: serverTimestamp(),
+          })
+        : Promise.resolve(),
+    ]);
+  }
 }
 
 export async function saveOrderWithMirror(
   order: OrderRecord,
-  _ownerAuthKey?: string
+  ownerAuthKey?: string
 ): Promise<void> {
-  await apiRequest('/api/orders', {
+  const res = await apiRequest('/api/orders', {
     method: 'POST',
     body: order,
     requireToken: true,
   });
+  if (isUnreachableApiResult(res)) {
+    const safeId = sanitizeFirestoreId(order.id);
+    const effectiveAuthKey =
+      ownerAuthKey ||
+      (order as OrderRecord & { ownerAuthKey?: string }).ownerAuthKey ||
+      memoryMemberAuthKey ||
+      undefined;
+    const cleanOrder = stripUndefined({
+      ...order,
+      id: safeId,
+      ownerAuthKey: effectiveAuthKey,
+    });
+    await setDoc(doc(db, 'orders', safeId), cleanOrder).catch(() => undefined);
+    if (effectiveAuthKey) {
+      await setDoc(doc(db, 'memberAuth', effectiveAuthKey, 'orders', safeId), cleanOrder).catch(
+        () => undefined
+      );
+    }
+  }
 }
 
 export async function updateOrderWithMirror(
   order: OrderRecord & { ownerAuthKey?: string }
 ): Promise<void> {
   const safeId = sanitizeFirestoreId(order.id);
-  await apiRequest(`/api/admin/orders/${encodeURIComponent(safeId)}`, {
+  const res = await apiRequest(`/api/admin/orders/${encodeURIComponent(safeId)}`, {
     method: 'PUT',
     body: {
       paymentVerified: order.paymentVerified,
@@ -773,6 +1367,12 @@ export async function updateOrderWithMirror(
     },
     requireToken: true,
   });
+  if (isUnreachableApiResult(res) && auth.currentUser) {
+    await updateDoc(doc(db, 'orders', safeId), {
+      paymentVerified: order.paymentVerified,
+      status: order.status,
+    }).catch(() => undefined);
+  }
 }
 
 export async function seedInitialFirestoreData(): Promise<void> {
@@ -855,6 +1455,193 @@ interface MemberBootstrapPayload {
     aidRequests?: AidRequestRecord[];
     volunteers?: VolunteerApplication[];
   };
+}
+
+function sortLugatClient(entries: LugatEntry[]): LugatEntry[] {
+  return [...entries].sort((a, b) => {
+    const aMatch = /^lug-pdf-(\d+)$/.exec(a.id || '');
+    const bMatch = /^lug-pdf-(\d+)$/.exec(b.id || '');
+    if (aMatch && bMatch) return Number(aMatch[1]) - Number(bMatch[1]);
+    if (aMatch) return -1;
+    if (bMatch) return 1;
+    return 0;
+  });
+}
+
+async function fetchPublicBootstrapFromFirestore(
+  isAdmin: boolean
+): Promise<BootstrapPayload | null> {
+  try {
+    const isFbAdmin = isAdmin && (await checkIsFirebaseAdmin(auth.currentUser));
+    const [
+      annSnap,
+      postSnap,
+      prodSnap,
+      lugatSnap,
+      notifSnap,
+      slideSnap,
+      adSnap,
+      busSnap,
+      dolmusSnap,
+      boardSnap,
+      phoneSnap,
+      culSnap,
+      galSnap,
+      settingsSnap,
+    ] = await Promise.all([
+      getDocs(
+        isFbAdmin
+          ? collection(db, 'announcements')
+          : query(
+              collection(db, 'announcements'),
+              where('published', '==', true),
+              where('approvalStatus', '==', 'approved')
+            )
+      ).catch(() => null),
+      getDocs(
+        isFbAdmin
+          ? collection(db, 'posts')
+          : query(collection(db, 'posts'), where('approvalStatus', '==', 'approved'))
+      ).catch(() => null),
+      getDocs(
+        isFbAdmin
+          ? collection(db, 'products')
+          : query(collection(db, 'products'), where('isPublic', '==', true))
+      ).catch(() => null),
+      getDocs(
+        isFbAdmin
+          ? collection(db, 'lugatEntries')
+          : query(collection(db, 'lugatEntries'), where('approvalStatus', '==', 'approved'))
+      ).catch(() => null),
+      getDocs(
+        isFbAdmin
+          ? collection(db, 'notifications')
+          : query(collection(db, 'notifications'), where('isBroadcast', '==', true))
+      ).catch(() => null),
+      getDocs(
+        isFbAdmin
+          ? collection(db, 'promoSlides')
+          : query(collection(db, 'promoSlides'), where('published', '==', true))
+      ).catch(() => null),
+      getDocs(query(collection(db, 'adBanners'), where('isPublic', '==', true))).catch(() => null),
+      getDocs(query(collection(db, 'busSchedules'), where('isPublic', '==', true))).catch(
+        () => null
+      ),
+      getDocs(query(collection(db, 'dolmusStops'), where('isPublic', '==', true))).catch(
+        () => null
+      ),
+      getDocs(query(collection(db, 'boardMembers'), where('isPublic', '==', true))).catch(
+        () => null
+      ),
+      getDocs(query(collection(db, 'importantPhones'), where('isPublic', '==', true))).catch(
+        () => null
+      ),
+      getDocs(query(collection(db, 'cultureStories'), where('isPublic', '==', true))).catch(
+        () => null
+      ),
+      getDocs(
+        isFbAdmin
+          ? collection(db, 'galleryPhotos')
+          : query(collection(db, 'galleryPhotos'), where('approvalStatus', '==', 'approved'))
+      ).catch(() => null),
+      getDocs(query(collection(db, 'appSettings'), where('isPublic', '==', true))).catch(
+        () => null
+      ),
+    ]);
+
+    const settings: BootstrapPayload['settings'] = {};
+    if (settingsSnap) {
+      for (const d of settingsSnap.docs) {
+        (settings as Record<string, unknown>)[d.id] = d.data();
+      }
+    }
+
+    const rawLugat = (lugatSnap?.docs.map((d) => d.data() as LugatEntry) || []).filter(
+      (entry) => !entry.id || !/^lug-\d+$/.test(entry.id)
+    );
+    const sortedLugat = sortLugatClient(rawLugat);
+
+    const today = getIstanbulDateParts();
+    const dailyCfg = normalizeDailyNotificationConfig(
+      settings.dailyNotificationConfig,
+      today.dayNumber
+    );
+    const dueDaily: AppNotification[] = dailyCfg.enabled
+      ? buildDailyNotificationsForDay(sortedLugat, today.dayNumber, dailyCfg)
+          .filter((spec) => today.minutesOfDay >= spec.slotMinutes)
+          .map((spec) => ({
+            id: spec.id,
+            title: spec.title,
+            detail: spec.detail,
+            timeLabel: `Bugün · ${spec.slotTime}`,
+            read: false,
+            targetTab: spec.targetTab,
+            targetServiceTab: spec.targetServiceTab,
+            isBroadcast: true,
+          }))
+      : [];
+
+    const fsNotifs = notifSnap?.docs.map((d) => d.data() as AppNotification) || [];
+    const seenNotifIds = new Set(fsNotifs.map((n) => n.id));
+    const mergedNotifs = [...dueDaily.filter((d) => !seenNotifIds.has(d.id)), ...fsNotifs];
+
+    const payload: BootstrapPayload = {
+      announcements: annSnap?.docs.map((d) => d.data() as AnnouncementItem) || undefined,
+      posts: postSnap?.docs.map((d) => d.data() as CommunityPost) || undefined,
+      products: prodSnap?.docs.map((d) => d.data() as StoreProduct) || undefined,
+      lugatEntries: sortedLugat.length >= 20 ? sortedLugat : undefined,
+      notifications: mergedNotifs.length > 0 ? mergedNotifs : undefined,
+      promoSlides: slideSnap?.docs.map((d) => d.data() as PromoSlide) || undefined,
+      adBanners: adSnap?.docs.map((d) => d.data() as AdBannerItem) || undefined,
+      busSchedules: busSnap?.docs.map((d) => d.data() as BusScheduleRow) || undefined,
+      dolmusStops: dolmusSnap?.docs.map((d) => d.data() as DolmusStopRecord) || undefined,
+      boardMembers: boardSnap?.docs.map((d) => d.data() as BoardMember) || undefined,
+      importantPhones: phoneSnap?.docs.map((d) => d.data() as ImportantPhone) || undefined,
+      cultureStories: culSnap?.docs.map((d) => d.data() as CultureStory) || undefined,
+      galleryPhotos: galSnap?.docs.map((d) => d.data() as GalleryPhoto) || undefined,
+      settings,
+    };
+
+    if (isFbAdmin) {
+      const [
+        memSnap,
+        ordSnap,
+        evtSnap,
+        jobSnap,
+        cntSnap,
+        aidSnap,
+        volSnap,
+        repSnap,
+        schedSnap,
+      ] = await Promise.all([
+        getDocs(collection(db, 'members')).catch(() => null),
+        getDocs(collection(db, 'orders')).catch(() => null),
+        getDocs(collection(db, 'eventApplications')).catch(() => null),
+        getDocs(collection(db, 'jobApplications')).catch(() => null),
+        getDocs(collection(db, 'contactMessages')).catch(() => null),
+        getDocs(collection(db, 'aidRequests')).catch(() => null),
+        getDocs(collection(db, 'volunteers')).catch(() => null),
+        getDocs(collection(db, 'reports')).catch(() => null),
+        getDocs(collection(db, 'scheduledNotifications')).catch(() => null),
+      ]);
+
+      payload.members = memSnap?.docs.map((d) => d.data() as MemberRecord);
+      payload.orders = ordSnap?.docs.map((d) => d.data() as OrderRecord);
+      payload.eventApplications = evtSnap?.docs.map((d) => d.data() as EventApplication);
+      payload.jobApplications = jobSnap?.docs.map((d) => d.data() as JobApplicationRecord);
+      payload.contactMessages = cntSnap?.docs.map((d) => d.data() as ContactMessageRecord);
+      payload.aidRequests = aidSnap?.docs.map((d) => d.data() as AidRequestRecord);
+      payload.volunteers = volSnap?.docs.map((d) => d.data() as VolunteerApplication);
+      payload.reports = repSnap?.docs.map((d) => d.data() as ReportRecord);
+      payload.scheduledNotifications = schedSnap?.docs.map(
+        (d) => d.data() as ScheduledNotificationRecord
+      );
+    }
+
+    return payload;
+  } catch {
+    return null;
+  }
 }
 
 export function subscribePublicCollections(
@@ -982,14 +1769,40 @@ export function subscribePublicCollections(
         requireToken: true,
       });
       if (adminRes.ok && adminRes.data) {
+        if (auth.currentUser) {
+          try {
+            const fsMemSnap = await getDocs(collection(db, 'members'));
+            const sqlIds = new Set((adminRes.data.members || []).map((m) => m.id));
+            const extraFsMembers = fsMemSnap.docs
+              .map((d) => d.data() as MemberRecord)
+              .filter((m) => m.id && !sqlIds.has(m.id));
+            if (extraFsMembers.length > 0) {
+              adminRes.data.members = [...extraFsMembers, ...(adminRes.data.members || [])];
+            }
+          } catch {
+            // Ignore optional Firestore merge
+          }
+        }
         applyPayload(adminRes.data);
         return;
+      }
+      if (isUnreachableApiResult(adminRes)) {
+        const fsPayload = await fetchPublicBootstrapFromFirestore(true);
+        if (fsPayload) {
+          applyPayload(fsPayload);
+          return;
+        }
       }
     }
 
     const pubRes = await apiRequest<BootstrapPayload>('/api/public/bootstrap');
     if (pubRes.ok && pubRes.data) {
       applyPayload(pubRes.data);
+    } else if (isUnreachableApiResult(pubRes)) {
+      const fsPayload = await fetchPublicBootstrapFromFirestore(isAdmin);
+      if (fsPayload) {
+        applyPayload(fsPayload);
+      }
     }
 
     if (!isAdmin) {
@@ -1015,22 +1828,89 @@ export function subscribePublicCollections(
           }
           const ownCols = memRes.data.ownCollections;
           if (ownCols) {
-            if (Array.isArray(ownCols.eventApplications) && ownCols.eventApplications.length > 0 && callbacks.onEventApplications) {
+            if (
+              Array.isArray(ownCols.eventApplications) &&
+              ownCols.eventApplications.length > 0 &&
+              callbacks.onEventApplications
+            ) {
               callbacks.onEventApplications(ownCols.eventApplications);
             }
-            if (Array.isArray(ownCols.jobApplications) && ownCols.jobApplications.length > 0 && callbacks.onJobApplications) {
+            if (
+              Array.isArray(ownCols.jobApplications) &&
+              ownCols.jobApplications.length > 0 &&
+              callbacks.onJobApplications
+            ) {
               callbacks.onJobApplications(ownCols.jobApplications);
             }
-            if (Array.isArray(ownCols.contactMessages) && ownCols.contactMessages.length > 0 && callbacks.onContactMessages) {
+            if (
+              Array.isArray(ownCols.contactMessages) &&
+              ownCols.contactMessages.length > 0 &&
+              callbacks.onContactMessages
+            ) {
               callbacks.onContactMessages(ownCols.contactMessages);
             }
-            if (Array.isArray(ownCols.aidRequests) && ownCols.aidRequests.length > 0 && callbacks.onAidRequests) {
+            if (
+              Array.isArray(ownCols.aidRequests) &&
+              ownCols.aidRequests.length > 0 &&
+              callbacks.onAidRequests
+            ) {
               callbacks.onAidRequests(ownCols.aidRequests);
             }
-            if (Array.isArray(ownCols.volunteers) && ownCols.volunteers.length > 0 && callbacks.onVolunteers) {
+            if (
+              Array.isArray(ownCols.volunteers) &&
+              ownCols.volunteers.length > 0 &&
+              callbacks.onVolunteers
+            ) {
               callbacks.onVolunteers(ownCols.volunteers);
             }
           }
+        }
+      } else if (memoryMemberAuthKey) {
+        try {
+          const authSnap = await getDoc(doc(db, 'memberAuth', memoryMemberAuthKey));
+          if (authSnap.exists() && callbacks.onMemberSelf) {
+            const data = authSnap.data() as Record<string, unknown>;
+            const memberId = String(data.memberId || '');
+            let liveStatus: 'Aktif' | 'Onaylandı' | 'Onay Bekliyor' =
+              data.status === 'Aktif' ||
+              data.status === 'Onaylandı' ||
+              data.status === 'Onay Bekliyor'
+                ? data.status
+                : 'Aktif';
+            if (memberId) {
+              const stSnap = await getDoc(
+                doc(db, 'memberStatus', sanitizeFirestoreId(memberId))
+              ).catch(() => null);
+              if (stSnap && stSnap.exists()) {
+                const st = stSnap.data()?.status;
+                if (st === 'Aktif' || st === 'Onaylandı' || st === 'Onay Bekliyor') {
+                  liveStatus = st;
+                }
+              }
+            }
+            callbacks.onMemberSelf({
+              id: memberId || memoryMemberAuthKey,
+              fullName: String(data.fullName || 'Üye'),
+              firstName: typeof data.firstName === 'string' ? data.firstName : undefined,
+              lastName: typeof data.lastName === 'string' ? data.lastName : undefined,
+              phone: String(data.phone || ''),
+              neighborhood: String(data.neighborhood || 'Şıhlı'),
+              villageAddress:
+                typeof data.villageAddress === 'string' ? data.villageAddress : undefined,
+              adanaAddress:
+                typeof data.adanaAddress === 'string' ? data.adanaAddress : undefined,
+              role: data.role === 'Yönetici' ? 'Yönetici' : 'Üye',
+              status: liveStatus,
+              joinedDate: String(data.joinedDate || ''),
+              avatar: resolveLocalAssetUrl(
+                typeof data.avatar === 'string' ? data.avatar : undefined,
+                MEMBER_AVATAR_IMAGE
+              ),
+              authKey: memoryMemberAuthKey,
+            });
+          }
+        } catch {
+          // Ignore optional Firestore member self sync error
         }
       }
     }

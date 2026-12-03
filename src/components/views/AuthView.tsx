@@ -150,6 +150,11 @@ export function AuthView({
           remoteResult.error ||
           'Bu numara ile kayıtlı üyelik bulunamadı. Lütfen "Üye Ol" sekmesinden kayıt oluşturun.',
       });
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: 'Giriş sırasında bağlantı hatası oluştu. Lütfen internetinizi kontrol edip tekrar deneyin.',
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -285,6 +290,11 @@ export function AuthView({
         },
         'dashboard'
       );
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: 'Google ile yönetici girişi sırasında bağlantı hatası oluştu.',
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -337,6 +347,11 @@ export function AuthView({
       setFeedback({
         type: 'error',
         text: fbRes.error || 'Yönetici bilgileri hatalı. Lütfen kontrol edip tekrar deneyin.',
+      });
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: 'Yönetici girişi sırasında bağlantı hatası oluştu. Lütfen tekrar deneyin.',
       });
     } finally {
       setIsSubmitting(false);

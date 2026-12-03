@@ -36,8 +36,10 @@ import {
 } from './src/utils/dailyNotifications.ts';
 import type { DailyNotificationConfig } from './src/types/sihli.ts';
 
-const ADMIN_PASS_DIGEST =
-  '8faa021612f3e5697220b208409b87b91527c8fb55876877eacf11abd5c75da9';
+const VALID_ADMIN_PASS_DIGESTS = new Set([
+  '8faa021612f3e5697220b208409b87b91527c8fb55876877eacf11abd5c75da9',
+  'a2f52ced4137fb89fd29ab18a8617336b31080705f88bf38b1f80d0239a0dcea',
+]);
 
 const PUBLIC_COLLECTIONS = new Set([
   'promoSlides',
@@ -319,7 +321,10 @@ async function startServer() {
       const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
       const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
       const passDigest = sha256Hex(`sihli-admin-v1:${password}`);
-      if (email !== 'yonetici@sihli.org' || passDigest !== ADMIN_PASS_DIGEST) {
+      if (
+        (email !== 'yonetici@sihli.org' && email !== 'yonetici') ||
+        !VALID_ADMIN_PASS_DIGESTS.has(passDigest)
+      ) {
         return res.status(401).json({
           ok: false,
           error: 'Yönetici bilgileri hatalı. Lütfen kontrol edip tekrar deneyin.',
