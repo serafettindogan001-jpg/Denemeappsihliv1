@@ -2,6 +2,7 @@ import { useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
+  ExternalLink,
   Eye,
   EyeOff,
   ImagePlus,
@@ -113,6 +114,7 @@ export function AuthView({
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(
     null
   );
+  const [googleFallbackUrl, setGoogleFallbackUrl] = useState<string | null>(null);
 
   const normalizeDigits = (val: string) => normalizePhoneDigits(val);
 
@@ -312,10 +314,14 @@ export function AuthView({
 
   const handleGoogleAdminLogin = async () => {
     setFeedback(null);
+    setGoogleFallbackUrl(null);
     setIsSubmitting(true);
     try {
       const res = await signInAdminWithGoogle();
       if (!res.ok || !res.user) {
+        if (res.needsStandaloneTab && res.standaloneUrl) {
+          setGoogleFallbackUrl(res.standaloneUrl);
+        }
         setFeedback({
           type: 'error',
           text: res.error || 'Google ile yönetici girişi tamamlanamadı.',
@@ -467,6 +473,7 @@ export function AuthView({
                 setTab('member-login');
                 setForgotMode(false);
                 setFeedback(null);
+                setGoogleFallbackUrl(null);
               }}
               className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap px-2 ${
                 tab === 'member-login'
@@ -483,6 +490,7 @@ export function AuthView({
               onClick={() => {
                 setTab('member-register');
                 setFeedback(null);
+                setGoogleFallbackUrl(null);
               }}
               className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap px-2 ${
                 tab === 'member-register'
@@ -499,6 +507,7 @@ export function AuthView({
               onClick={() => {
                 setTab('admin-login');
                 setFeedback(null);
+                setGoogleFallbackUrl(null);
               }}
               className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap px-2 ${
                 tab === 'admin-login'
@@ -926,9 +935,22 @@ export function AuthView({
               </div>
 
               {feedback && (
-                <p className="text-xs font-medium text-[#C9364B] dark:text-[#FB7185]">
-                  {feedback.text}
-                </p>
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-[#C9364B] dark:text-[#FB7185]">
+                    {feedback.text}
+                  </p>
+                  {googleFallbackUrl && (
+                    <a
+                      href={googleFallbackUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#981F35]/35 bg-[#981F35]/8 hover:bg-[#981F35]/14 text-[#981F35] dark:text-[#E56B7F] text-xs font-semibold px-3 transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span>Tarayıcıda (Chrome) Aç ve Google ile Giriş Yap</span>
+                    </a>
+                  )}
+                </div>
               )}
 
               <button

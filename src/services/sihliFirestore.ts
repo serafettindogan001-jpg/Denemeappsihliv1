@@ -11,7 +11,15 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { signInWithEmailAndPassword, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { Capacitor } from '@capacitor/core';
+import {
+  browserPopupRedirectResolver,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   auth,
   computeAuthKey,
@@ -83,6 +91,158 @@ export const ADMIN_BOOTSTRAP_EMAILS = [
   'serafettindoantoplanti@gmail.com',
 ];
 export const LEGACY_ADMIN_EMAIL = 'yonetici@sihli.org';
+export const WEB_ADMIN_SHARE_URL =
+  'https://ais-pre-264wpnam62n2ypcxdpz7qm-227657462803.europe-west2.run.app';
+
+export interface GoogleAuthAttemptResult {
+  ok: boolean;
+  user?: User;
+  error?: string;
+  needsStandaloneTab?: boolean;
+  standaloneUrl?: string;
+}
+
+function matchesAuthorizedDomain(expectedDomain: string, currentHostname: string): boolean {
+  const expected = expectedDomain.trim().toLowerCase();
+  const host = currentHostname.trim().toLowerCase();
+  if (!expected || !host) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(expected)) {
+    return host === expected;
+  }
+  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^(.+\\.${escaped}|${escaped})$`, 'i').test(host);
+}
+
+async function checkGoogleAuthEnvironment(): Promise<{
+  supported: boolean;
+  isIframe: boolean;
+  reason?: string;
+  standaloneUrl?: string;
+}> {
+  const isIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+  if (Capacitor.isNativePlatform()) {
+    return {
+      supported: false,
+      isIframe: false,
+      standaloneUrl: WEB_ADMIN_SHARE_URL,
+      reason:
+        "Android APK içindeki yerel WebView'da Google giriş penceresi açılamıyor. Canlı yönetici doğrulaması için aşağıdaki düğmeyle web adresini Chrome'da açıp Google hesabınızla giriş yapın.",
+    };
+  }
+
+  if (typeof window === 'undefined') {
+    return { supported: true, isIframe: false };
+  }
+
+  const hostname = window.location.hostname.toLowerCase();
+  const currentHref = window.location.href;
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3000);
+    const resp = await fetch(
+      `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(
+        firebaseConfig.apiKey
+      )}`,
+      { signal: controller.signal }
+    );
+    window.clearTimeout(timer);
+
+    if (resp.ok) {
+      const data = (await resp.json()) as { authorizedDomains?: string[] };
+      const domains = Array.isArray(data.authorizedDomains) ? data.authorizedDomains : [];
+      if (domains.length > 0 && !domains.some((d) => matchesAuthorizedDomain(d, hostname))) {
+        return {
+          supported: false,
+          isIframe,
+          standaloneUrl: WEB_ADMIN_SHARE_URL,
+          reason: `Bu adres (${hostname}) Firebase Auth yetkili alan adları arasında olmadığı için Google doğrulama sayfası engelleniyor. Yetkili web bağlantısını açarak Google ile giriş yapabilirsiniz.`,
+        };
+      }
+      return { supported: true, isIframe };
+    }
+  } catch {
+    // Offline or blocked preflight falls back to local hostname safety check
+  }
+
+  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0') {
+    return {
+      supported: false,
+      isIframe,
+      standaloneUrl: WEB_ADMIN_SHARE_URL,
+      reason: `Yerel adres (${hostname}) Firebase yetkili alan adları listesinde bulunmadığından Google giriş penceresi hata verir. Aşağıdaki yetkili web bağlantısından giriş yapın.`,
+    };
+  }
+
+  return {
+    supported: true,
+    isIframe,
+    standaloneUrl: isIframe ? currentHref : undefined,
+  };
+}
+
+function formatGooglePopupError(err: unknown, isIframe: boolean): GoogleAuthAttemptResult {
+  const code = typeof (err as { code?: unknown })?.code === 'string'
+    ? (err as { code: string }).code
+    : '';
+  const message = err instanceof Error ? err.message : String(err);
+  const currentHref = typeof window !== 'undefined' ? window.location.href : WEB_ADMIN_SHARE_URL;
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || message.includes('popup-closed')) {
+    return {
+      ok: false,
+      error: 'Google giriş penceresi kapatıldı.',
+    };
+  }
+
+  if (code === 'auth/unauthorized-domain' || message.includes('unauthorized-domain')) {
+    return {
+      ok: false,
+      error: 'Bu alan adı Firebase Auth için yetkili değil. Yetkili web bağlantısından giriş yapın.',
+      needsStandaloneTab: true,
+      standaloneUrl: WEB_ADMIN_SHARE_URL,
+    };
+  }
+
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/web-storage-unsupported' ||
+    code === 'auth/operation-not-supported-in-this-environment'
+  ) {
+    return {
+      ok: false,
+      error:
+        'Tarayıcı açılır pencereyi veya çerçeve içi depolamayı engelledi. Uygulamayı tam tarayıcı sekmesinde açıp tekrar deneyin.',
+      needsStandaloneTab: true,
+      standaloneUrl: currentHref,
+    };
+  }
+
+  if (code === 'auth/network-request-failed') {
+    return {
+      ok: false,
+      error: 'İnternet bağlantısı sağlanamadı. Bağlantınızı kontrol edip tekrar deneyin.',
+    };
+  }
+
+  return {
+    ok: false,
+    error: isIframe
+      ? 'Önizleme çerçevesi içinde Google girişi tamamlanamadı. Uygulamayı doğrudan Chrome sekmesinde açıp giriş yapmayı deneyin.'
+      : 'Google ile giriş tamamlanamadı.',
+    needsStandaloneTab: isIframe,
+    standaloneUrl: isIframe ? currentHref : undefined,
+  };
+}
 
 export function isBootstrapAdminEmail(email?: string | null): boolean {
   if (!email) return false;
@@ -104,13 +264,19 @@ export async function checkIsFirebaseAdmin(user: User | null): Promise<boolean> 
   }
 }
 
-export async function signInAdminWithGoogle(): Promise<{
-  ok: boolean;
-  user?: User;
-  error?: string;
-}> {
+export async function signInAdminWithGoogle(): Promise<GoogleAuthAttemptResult> {
+  const envCheck = await checkGoogleAuthEnvironment();
+  if (!envCheck.supported) {
+    return {
+      ok: false,
+      error: envCheck.reason || 'Google ile giriş bu ortamda desteklenmiyor.',
+      needsStandaloneTab: true,
+      standaloneUrl: envCheck.standaloneUrl,
+    };
+  }
+
   try {
-    const cred = await signInWithPopup(auth, googleProvider);
+    const cred = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
     const isAdmin = await checkIsFirebaseAdmin(cred.user);
     if (!isAdmin) {
       await signOut(auth).catch(() => undefined);
@@ -121,13 +287,7 @@ export async function signInAdminWithGoogle(): Promise<{
     }
     return { ok: true, user: cred.user };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      error: message.includes('popup-closed')
-        ? 'Google giriş penceresi kapatıldı.'
-        : 'Google ile yönetici girişi tamamlanamadı.',
-    };
+    return formatGooglePopupError(err, envCheck.isIframe);
   }
 }
 
@@ -151,22 +311,22 @@ export async function signInAdminWithPassword(
   }
 }
 
-export async function signInMemberWithGoogle(): Promise<{
-  ok: boolean;
-  user?: User;
-  error?: string;
-}> {
-  try {
-    const cred = await signInWithPopup(auth, googleProvider);
-    return { ok: true, user: cred.user };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+export async function signInMemberWithGoogle(): Promise<GoogleAuthAttemptResult> {
+  const envCheck = await checkGoogleAuthEnvironment();
+  if (!envCheck.supported) {
     return {
       ok: false,
-      error: message.includes('popup-closed')
-        ? 'Google giriş penceresi kapatıldı.'
-        : 'Google girişi tamamlanamadı.',
+      error: envCheck.reason || 'Google ile giriş bu ortamda desteklenmiyor.',
+      needsStandaloneTab: true,
+      standaloneUrl: envCheck.standaloneUrl,
     };
+  }
+
+  try {
+    const cred = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+    return { ok: true, user: cred.user };
+  } catch (err) {
+    return formatGooglePopupError(err, envCheck.isIframe);
   }
 }
 

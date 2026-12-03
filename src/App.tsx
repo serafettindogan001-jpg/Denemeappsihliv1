@@ -111,6 +111,7 @@ import {
   savePublicCatalogDoc,
   seedInitialFirestoreData,
   signInAdminWithGoogle,
+  type GoogleAuthAttemptResult,
   subscribePublicCollections,
   syncMemberProfileSelf,
   syncMemberReadAnnouncements,
@@ -843,13 +844,14 @@ export default function App() {
     wasPendingApprovalRef.current = isPending;
   }, [notificationsEnabled, session, showToast]);
 
-  const handleVerifyFirebaseAdmin = useCallback(async () => {
+  const handleVerifyFirebaseAdmin = useCallback(async (): Promise<GoogleAuthAttemptResult> => {
     const res = await signInAdminWithGoogle();
     if (!res.ok) {
       showToast(res.error || 'Google doğrulaması tamamlanamadı.');
-      return;
+      return res;
     }
     showToast('Google Yönetici doğrulaması başarılı! Canlı veritabanı bağlandı.');
+    return res;
   }, [showToast]);
 
   // Firebase Auth listener & automatic seed when Admin connects
