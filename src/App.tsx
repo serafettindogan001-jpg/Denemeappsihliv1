@@ -842,6 +842,8 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     clearBackendSessionToken();
+    setFirebaseUser(null);
+    setIsFirebaseAdmin(false);
     void signOut(auth).catch(() => undefined);
     setSession(null);
     setActiveTab('home');
@@ -3856,7 +3858,7 @@ export default function App() {
   }
 
   const supportWhatsappPhone =
-    socialMedia.whatsappPhone?.trim() || aboutConfig.phone || '0532 555 12 34';
+    socialMedia.whatsappPhone?.trim() || aboutConfig.phone || '05363737902';
 
   if (session.role !== 'admin' && session.status === 'Onay Bekliyor') {
     return (

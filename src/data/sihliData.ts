@@ -94,9 +94,9 @@ export function resolveLocalAssetUrl(
 }
 
 export const DEFAULT_YOUTUBE_CONFIG: YouTubeConfig = {
-  channelUrl: 'https://www.youtube.com/watch?v=pceCOrqSiFk',
-  videoUrl: 'https://www.youtube.com/watch?v=pceCOrqSiFk',
-  title: 'YouTube Kanalı',
+  channelUrl: 'https://youtube.com/@sihli_app?si=1Y5SJOIh3djzRjgL',
+  videoUrl: 'https://youtu.be/smpnQo2YMwQ?si=mslHBiUBczBhuMPB',
+  title: 'ŞIHLI APP',
   description:
     'Yayla şenlikleri, köy belgeselleri, kültürel buluşmalar ve özel duyuru yayınlarımızı buradan izleyebilirsiniz.',
 };
@@ -105,7 +105,7 @@ export const DEFAULT_SOCIAL_MEDIA_CONFIG: SocialMediaConfig = {
   instagramUrl: 'https://www.instagram.com/sihlidernegi',
   facebookUrl: 'https://www.facebook.com/sihlidernegi',
   twitterUrl: 'https://x.com/sihlidernegi',
-  whatsappPhone: '0532 555 12 34',
+  whatsappPhone: '05363737902',
 };
 
 export const ABB_405_OFFICIAL_URL = 'https://www.adana.bel.tr/tr/ulasim/otobus-saatleri';

@@ -380,6 +380,9 @@ export async function signInAdminWithPassword(
   });
 
   if (res.ok && res.data?.ok && res.data.token && res.data.session) {
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => undefined);
+    }
     setApiSessionToken(res.data.token);
     return { ok: true, session: res.data.session };
   }
@@ -575,6 +578,9 @@ export async function registerMemberInFirestore(payload: {
   });
 
   if (res.ok && res.data?.ok && res.data.member && res.data.session) {
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => undefined);
+    }
     if (res.data.token) {
       setApiSessionToken(res.data.token);
     }
@@ -712,6 +718,9 @@ export async function loginMemberFromFirestore(
   });
 
   if (res.ok && res.data?.ok && res.data.session) {
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => undefined);
+    }
     if (res.data.token) {
       setApiSessionToken(res.data.token);
     }

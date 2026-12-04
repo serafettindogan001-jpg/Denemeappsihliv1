@@ -24,8 +24,9 @@ async function probeApiOrigin(origin: string): Promise<boolean> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 2200);
   try {
-    const resp = await fetch(`${origin}/api/public/bootstrap`, {
+    const resp = await fetch(`${origin}/api/public/bootstrap?_ts=${Date.now()}`, {
       method: 'GET',
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
       cache: 'no-store',
       redirect: 'error',
       signal: controller.signal,
@@ -164,16 +165,24 @@ export async function apiRequest<T = unknown>(
     };
   }
 
+  const method = options.method || 'GET';
   const executeFetch = async (token: string | null): Promise<Response> => {
     const headers: Record<string, string> = {};
+    if (method === 'GET') {
+      headers['Cache-Control'] = 'no-cache';
+      headers['Pragma'] = 'no-cache';
+    }
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
-    return fetch(`${apiBase}${path}`, {
-      method: options.method || 'GET',
+    const separator = path.includes('?') ? '&' : '?';
+    const requestUrl =
+      method === 'GET' ? `${apiBase}${path}${separator}_ts=${Date.now()}` : `${apiBase}${path}`;
+    return fetch(requestUrl, {
+      method,
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       cache: 'no-store',

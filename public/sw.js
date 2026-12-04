@@ -1,7 +1,5 @@
-const CACHE_NAME = 'sihli-dernek-v4';
+const CACHE_NAME = 'sihli-dernek-v5';
 const PRECACHE_ASSETS = [
-  '/',
-  '/index.html',
   '/manifest.webmanifest',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
@@ -141,7 +139,7 @@ async function checkWatchedMemberApproval() {
     let statusVal = null;
     try {
       const apiRes = await fetch(
-        `/api/member/status/${encodeURIComponent(watched.memberId)}`,
+        `/api/member/status/${encodeURIComponent(watched.memberId)}?_ts=${Date.now()}`,
         { cache: 'no-store' }
       );
       if (apiRes.ok) {
@@ -295,18 +293,33 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+const STATIC_MEDIA_EXT_RE = /\.(png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot|pdf)$/i;
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
+  // Never intercept or cache live API responses, Vite dev modules, or sw.js itself
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/sw.js' ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
+    return;
+  }
+
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-store' })
         .then((res) => {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+          if (res && res.status === 200) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+          }
           return res;
         })
         .catch(() => caches.match('/index.html'))
@@ -314,19 +327,35 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Only cache static images/icons/fonts/PDF cache-first; bundles use network-first
+  if (STATIC_MEDIA_EXT_RE.test(url.pathname)) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        const fetchPromise = fetch(req)
+          .then((res) => {
+            if (res && res.status === 200 && res.type === 'basic') {
+              const clone = res.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+            }
+            return res;
+          })
+          .catch(() => cached);
+        return cached || fetchPromise;
+      })
+    );
+    return;
+  }
+
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const fetchPromise = fetch(req)
-        .then((res) => {
-          if (res && res.status === 200 && res.type === 'basic') {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || fetchPromise;
-    })
+    fetch(req, { cache: 'no-store' })
+      .then((res) => {
+        if (res && res.status === 200 && res.type === 'basic') {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
   );
 });
 
