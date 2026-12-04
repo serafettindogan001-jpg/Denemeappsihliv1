@@ -34,8 +34,13 @@ import {
   buildDailyNotificationsForDay,
   getIstanbulDateParts,
   normalizeDailyNotificationConfig,
+  normalizeNotificationPool,
 } from './src/utils/dailyNotifications.ts';
-import type { DailyNotificationConfig } from './src/types/sihli.ts';
+import type {
+  DailyNotificationConfig,
+  NotificationPoolItem,
+  ServicePanelTab,
+} from './src/types/sihli.ts';
 
 const VALID_ADMIN_PASS_DIGESTS = new Set([
   '8faa021612f3e5697220b208409b87b91527c8fb55876877eacf11abd5c75da9',
@@ -163,10 +168,23 @@ function serializePost(row: typeof posts.$inferSelect) {
 }
 
 function serializeNotification(row: typeof notifications.$inferSelect) {
-  const targetServiceTab =
-    row.targetTab === 'services' && row.id.startsWith('not-daily-')
-      ? 'dictionary'
-      : undefined;
+  let targetServiceTab: ServicePanelTab | undefined;
+  if (row.targetTab === 'services' && row.id.startsWith('not-daily-')) {
+    const combined = `${row.title} ${row.detail}`;
+    if (row.id.endsWith('-1') || /kelime|sözcük|sözlük|lügat/i.test(combined)) {
+      targetServiceTab = 'dictionary';
+    } else if (/namaz|ezan|vakit/i.test(combined)) {
+      targetServiceTab = 'prayer';
+    } else if (/otobüs|dolmuş|ulaşım/i.test(combined)) {
+      targetServiceTab = 'transport';
+    } else if (/kültür|hikaye|türkü/i.test(combined)) {
+      targetServiceTab = 'culture';
+    } else if (/fotoğraf|galeri/i.test(combined)) {
+      targetServiceTab = 'gallery';
+    } else if (/gönüllü/i.test(combined)) {
+      targetServiceTab = 'volunteer';
+    }
+  }
   return {
     id: row.id,
     title: row.title,
@@ -233,11 +251,21 @@ async function ensureDailyNotificationsForToday(): Promise<void> {
           );
         }
         if (!config.enabled) return;
+        const poolKey = memoryStore.collectionKey('appSettings', 'notificationPool');
+        const poolItem = memoryStore.collectionItems.get(poolKey);
+        const poolItems: NotificationPoolItem[] = normalizeNotificationPool(
+          (poolItem?.data as { items?: unknown } | undefined)?.items
+        );
         const lugatRows = Array.from(memoryStore.lugatEntries.values()).filter(
           (l) => l.approvalStatus === 'approved'
         );
         const sortedWords = sortLugatEntries(lugatRows as Array<typeof lugatEntries.$inferSelect>);
-        const daySpecs = buildDailyNotificationsForDay(sortedWords, today.dayNumber, config);
+        const daySpecs = buildDailyNotificationsForDay(
+          sortedWords,
+          today.dayNumber,
+          config,
+          poolItems
+        );
         for (const spec of daySpecs) {
           if (today.minutesOfDay < spec.slotMinutes) continue;
           if (!memoryStore.notifications.has(spec.id)) {
@@ -289,14 +317,33 @@ async function ensureDailyNotificationsForToday(): Promise<void> {
 
       if (!config.enabled) return;
 
-      const lugatRows = await db
-        .select()
-        .from(lugatEntries)
-        .where(eq(lugatEntries.approvalStatus, 'approved'))
-        .orderBy(asc(lugatEntries.sortOrder));
+      const [poolRows, lugatRows] = await Promise.all([
+        db
+          .select()
+          .from(collectionItems)
+          .where(
+            and(
+              eq(collectionItems.collection, 'appSettings'),
+              eq(collectionItems.docId, 'notificationPool')
+            )
+          ),
+        db
+          .select()
+          .from(lugatEntries)
+          .where(eq(lugatEntries.approvalStatus, 'approved'))
+          .orderBy(asc(lugatEntries.sortOrder)),
+      ]);
 
+      const poolItems: NotificationPoolItem[] = normalizeNotificationPool(
+        (poolRows[0]?.data as { items?: unknown } | undefined)?.items
+      );
       const sortedWords = sortLugatEntries(lugatRows);
-      const daySpecs = buildDailyNotificationsForDay(sortedWords, today.dayNumber, config);
+      const daySpecs = buildDailyNotificationsForDay(
+        sortedWords,
+        today.dayNumber,
+        config,
+        poolItems
+      );
 
       for (const spec of daySpecs) {
         if (today.minutesOfDay < spec.slotMinutes) continue;
@@ -2108,7 +2155,7 @@ async function startServer() {
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
         });
-        if (settingId === 'dailyNotificationConfig') {
+        if (settingId === 'dailyNotificationConfig' || settingId === 'notificationPool') {
           await ensureDailyNotificationsForToday();
         }
         return res.json({ ok: true });
@@ -2129,7 +2176,7 @@ async function startServer() {
             updatedAt: new Date(),
           },
         });
-      if (settingId === 'dailyNotificationConfig') {
+      if (settingId === 'dailyNotificationConfig' || settingId === 'notificationPool') {
         await ensureDailyNotificationsForToday();
       }
       return res.json({ ok: true });

@@ -275,12 +275,27 @@ export interface AppNotification {
   isBroadcast?: boolean;
 }
 
+export type DailyPoolMixMode = 'balanced' | 'pool_priority' | 'pool_only';
+
+export interface NotificationPoolItem {
+  id: string;
+  title: string;
+  detail: string;
+  targetTab: NavTab;
+  targetServiceTab?: ServicePanelTab;
+  active: boolean;
+  createdAt: string;
+}
+
 export interface DailyNotificationConfig {
   enabled: boolean;
   startDayNumber: number;
   slot1Time: string;
   slot2Time: string;
   slot3Time: string;
+  dailyCount?: number;
+  slotTimes?: string[];
+  poolMixMode?: DailyPoolMixMode;
 }
 
 export interface ScheduledNotificationRecord {

@@ -56,6 +56,7 @@ import type {
   JobApplicationRecord,
   LugatEntry,
   MemberRecord,
+  NotificationPoolItem,
   OrderRecord,
   PromoSlide,
   ReportRecord,
@@ -70,6 +71,7 @@ import {
   buildDailyNotificationsForDay,
   getIstanbulDateParts,
   normalizeDailyNotificationConfig,
+  normalizeNotificationPool,
 } from '../utils/dailyNotifications';
 import {
   apiRequest,
@@ -1587,6 +1589,7 @@ export interface FirestoreSyncCallbacks {
   onScheduledNotifications?: (items: ScheduledNotificationRecord[]) => void;
   onMemberSelf?: (member: MemberRecord) => void;
   onDailyNotificationConfig?: (cfg: DailyNotificationConfig) => void;
+  onNotificationPool?: (items: NotificationPoolItem[]) => void;
 }
 
 interface BootstrapPayload {
@@ -1619,6 +1622,7 @@ interface BootstrapPayload {
     bankTransferInfo?: BankTransferConfig;
     volunteerAreas?: { areas?: string[] };
     dailyNotificationConfig?: DailyNotificationConfig;
+    notificationPool?: { items?: NotificationPoolItem[]; updatedAt?: string };
   };
 }
 
@@ -1744,8 +1748,9 @@ async function fetchPublicBootstrapFromFirestore(
       settings.dailyNotificationConfig,
       today.dayNumber
     );
+    const poolItems = normalizeNotificationPool(settings.notificationPool?.items);
     const dueDaily: AppNotification[] = dailyCfg.enabled
-      ? buildDailyNotificationsForDay(sortedLugat, today.dayNumber, dailyCfg)
+      ? buildDailyNotificationsForDay(sortedLugat, today.dayNumber, dailyCfg, poolItems)
           .filter((spec) => today.minutesOfDay >= spec.slotMinutes)
           .map((spec) => ({
             id: spec.id,
@@ -1902,6 +1907,9 @@ export function subscribePublicCollections(
     }
     if (data.settings?.dailyNotificationConfig && callbacks.onDailyNotificationConfig) {
       callbacks.onDailyNotificationConfig(data.settings.dailyNotificationConfig);
+    }
+    if (data.settings?.notificationPool && callbacks.onNotificationPool) {
+      callbacks.onNotificationPool(normalizeNotificationPool(data.settings.notificationPool.items));
     }
 
     if (isAdmin) {

@@ -58,6 +58,7 @@ import type {
   LugatEntry,
   MemberRecord,
   NavTab,
+  NotificationPoolItem,
   OrderRecord,
   PaymentMethod,
   PrayerLocationState,
@@ -85,6 +86,7 @@ import {
   buildUpcomingDailyNotifications,
   getIstanbulDateParts,
   normalizeDailyNotificationConfig,
+  normalizeNotificationPool,
 } from './utils/dailyNotifications';
 import { AppShell } from './components/layout/AppShell';
 import { AuthView } from './components/views/AuthView';
@@ -479,6 +481,17 @@ export default function App() {
     }
     return normalizeDailyNotificationConfig(null, getIstanbulDateParts().dayNumber);
   });
+  const [notificationPool, setNotificationPool] = useState<NotificationPoolItem[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('sihli-notification-pool-v1');
+      if (saved) {
+        return normalizeNotificationPool(JSON.parse(saved));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const dispatchedNotifIdsRef = useRef<Set<string>>((() => {
     const initial = new Set<string>(INITIAL_NOTIFICATIONS.map((n) => n.id));
@@ -599,21 +612,31 @@ export default function App() {
     ).catch(() => undefined);
   }, [scheduledNotifications, notificationsEnabled]);
 
-  // Persist & sync 3 daily automated dictionary/store notifications for closed-app delivery
+  // Persist & sync automated daily & pool notifications for closed-app delivery
   useEffect(() => {
     try {
       window.localStorage.setItem(
         'sihli-daily-notif-config-v1',
         JSON.stringify(dailyNotificationConfig)
       );
+      window.localStorage.setItem(
+        'sihli-notification-pool-v1',
+        JSON.stringify(notificationPool)
+      );
     } catch {
       // Ignore storage errors
     }
     const upcomingDaily = notificationsEnabled
-      ? buildUpcomingDailyNotifications(lugatEntries, dailyNotificationConfig, 7)
+      ? buildUpcomingDailyNotifications(
+          lugatEntries,
+          dailyNotificationConfig,
+          7,
+          Date.now(),
+          notificationPool
+        )
       : [];
     syncDailyNotificationsWithDevice(upcomingDaily).catch(() => undefined);
-  }, [dailyNotificationConfig, lugatEntries, notificationsEnabled]);
+  }, [dailyNotificationConfig, lugatEntries, notificationPool, notificationsEnabled]);
 
   // Foreground ticker so daily slots trigger promptly when due while app is open
   useEffect(() => {
@@ -1050,6 +1073,11 @@ export default function App() {
         const normalized = normalizeDailyNotificationConfig(cfg);
         syncLocalStorageSetting('sihli-daily-notif-config-v1', normalized);
         setDailyNotificationConfig((prev) => dedupeState(prev, normalized));
+      },
+      onNotificationPool: (items) => {
+        const normalized = normalizeNotificationPool(items);
+        syncLocalStorageSetting('sihli-notification-pool-v1', normalized);
+        setNotificationPool((prev) => dedupeState(prev, normalized));
       },
       onMembers: (items) => setMembers((prev) => dedupeState(prev, items)),
       onOrders: (items) => setOrders((prev) => dedupeState(prev, items)),
@@ -3817,14 +3845,39 @@ export default function App() {
         reportSaveFailure(res);
         return false;
       }
+      void seedInitialFirestoreData();
+      const count = normalized.dailyCount ?? 5;
       showToast(
         normalized.enabled
-          ? `Günlük otomatik bildirim saatleri güncellendi (${normalized.slot1Time}, ${normalized.slot2Time}, ${normalized.slot3Time}).`
+          ? `Günlük otomatik bildirimler güncellendi (Günde ${count} vakit).`
           : 'Günlük otomatik bildirimler duraklatıldı.'
       );
       return true;
     },
     [dailyNotificationConfig, reportSaveFailure, showToast]
+  );
+
+  const handleUpdateNotificationPool = useCallback(
+    async (next: NotificationPoolItem[]): Promise<boolean> => {
+      const prevPool = notificationPool;
+      const normalized = normalizeNotificationPool(next);
+      setNotificationPool(normalized);
+      syncLocalStorageSetting('sihli-notification-pool-v1', normalized);
+      const res = await saveAppSettingDoc('notificationPool', {
+        items: normalized,
+        updatedAt: new Date().toISOString(),
+      });
+      if (!res.ok) {
+        setNotificationPool(prevPool);
+        syncLocalStorageSetting('sihli-notification-pool-v1', prevPool);
+        reportSaveFailure(res);
+        return false;
+      }
+      void seedInitialFirestoreData();
+      showToast(`Bildirim havuzu kaydedildi (${normalized.length} bildirim).`);
+      return true;
+    },
+    [notificationPool, reportSaveFailure, showToast]
   );
 
   useEffect(() => {
@@ -4219,6 +4272,8 @@ export default function App() {
             onNotify={showToast}
             dailyNotificationConfig={dailyNotificationConfig}
             onUpdateDailyNotificationConfig={handleUpdateDailyNotificationConfig}
+            notificationPool={notificationPool}
+            onUpdateNotificationPool={handleUpdateNotificationPool}
             isFirebaseAdminVerified={isFirebaseAdmin}
             firebaseAdminEmail={firebaseUser?.email}
             onVerifyFirebaseAdmin={handleVerifyFirebaseAdmin}

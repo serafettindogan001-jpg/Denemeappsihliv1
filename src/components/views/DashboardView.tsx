@@ -26,6 +26,7 @@ import {
   HandHeart,
   ImagePlus,
   Landmark,
+  Layers,
   LayoutDashboard,
   LifeBuoy,
   LogOut,
@@ -45,12 +46,14 @@ import {
   Send,
   ShieldCheck,
   ShoppingBag,
+  Shuffle,
   Smartphone,
   Sparkles,
   Sun,
   Tag,
   Ticket,
   Trash2,
+  Upload,
   Users,
   X,
   XCircle,
@@ -70,6 +73,7 @@ import type {
   ContactMessageRecord,
   CultureStory,
   DailyNotificationConfig,
+  DailyPoolMixMode,
   DolmusStopRecord,
   EventApplication,
   FormReplyMessage,
@@ -79,6 +83,7 @@ import type {
   LugatEntry,
   MemberRecord,
   NavTab,
+  NotificationPoolItem,
   OrderRecord,
   PromoSlide,
   ReportRecord,
@@ -96,8 +101,12 @@ import {
 } from '../../utils/phoneNotifications';
 import {
   buildDailyNotificationsForDay,
+  DEFAULT_DAILY_COUNT,
+  DEFAULT_DAILY_SLOT_TIMES,
   getIstanbulDateParts,
+  isQuietHourTime,
   normalizeDailyNotificationConfig,
+  parseBulkNotificationLines,
 } from '../../utils/dailyNotifications';
 import {
   ABB_405_OFFICIAL_URL,
@@ -248,6 +257,8 @@ interface DashboardViewProps {
   onNotify?: (msg: string) => void;
   dailyNotificationConfig?: DailyNotificationConfig;
   onUpdateDailyNotificationConfig?: (next: DailyNotificationConfig) => Promise<boolean> | void;
+  notificationPool?: NotificationPoolItem[];
+  onUpdateNotificationPool?: (next: NotificationPoolItem[]) => Promise<boolean> | void;
   isFirebaseAdminVerified?: boolean;
   firebaseAdminEmail?: string | null;
   onVerifyFirebaseAdmin?: () => Promise<GoogleAuthAttemptResult | void> | void;
@@ -259,6 +270,7 @@ type DashboardSection =
   | 'events'
   | 'announcements'
   | 'notifications'
+  | 'notificationPool'
   | 'orders'
   | 'store'
   | 'content'
@@ -411,6 +423,8 @@ export function DashboardView({
   onNotify,
   dailyNotificationConfig,
   onUpdateDailyNotificationConfig,
+  notificationPool = [],
+  onUpdateNotificationPool,
 }: DashboardViewProps) {
   const [section, setSection] = useState<DashboardSection>('overview');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -480,6 +494,28 @@ export function DashboardView({
   }, [dailyNotificationConfig]);
   const [deviceNotifPerm, setDeviceNotifPerm] = useState<PhoneNotificationPermission>(() =>
     getPhoneNotificationPermission()
+  );
+
+  // Notification Pool (Bulk 50-60+ & Shuffled Auto-Delivery) State
+  const [poolInputTab, setPoolInputTab] = useState<'bulk' | 'single'>('bulk');
+  const [poolBulkText, setPoolBulkText] = useState('');
+  const [poolBulkDefaultTitle, setPoolBulkDefaultTitle] = useState('Şıhlı Derneği');
+  const [poolBulkTargetTab, setPoolBulkTargetTab] = useState<NavTab>('home');
+  const [poolSingleTitle, setPoolSingleTitle] = useState('');
+  const [poolSingleDetail, setPoolSingleDetail] = useState('');
+  const [poolSingleTargetTab, setPoolSingleTargetTab] = useState<NavTab>('home');
+  const [poolSearch, setPoolSearch] = useState('');
+  const [poolFilter, setPoolFilter] = useState<'all' | 'active' | 'paused'>('all');
+  const [poolClearConfirm, setPoolClearConfirm] = useState(false);
+  const [poolSaving, setPoolSaving] = useState(false);
+
+  const parsedBulkPreview = useMemo(
+    () =>
+      parseBulkNotificationLines(poolBulkText, {
+        defaultTitle: poolBulkDefaultTitle,
+        defaultTargetTab: poolBulkTargetTab,
+      }),
+    [poolBulkText, poolBulkDefaultTitle, poolBulkTargetTab]
   );
 
   useEffect(() => {
@@ -1759,6 +1795,7 @@ export function DashboardView({
     { id: 'events', label: 'Etkinlik & Başvurular', shortLabel: 'Etkinlik', icon: <Ticket className="w-4 h-4" />, badge: pendingEventApps.length },
     { id: 'announcements', label: 'Duyuru & İlanlar', shortLabel: 'İlanlar', icon: <Megaphone className="w-4 h-4" /> },
     { id: 'notifications', label: 'Bildirim Zamanlayıcı', shortLabel: 'Bildirimler', icon: <BellRing className="w-4 h-4" />, badge: pendingScheduledCount },
+    { id: 'notificationPool', label: 'Bildirim Havuzu', shortLabel: 'Havuz', icon: <Layers className="w-4 h-4" />, badge: notificationPool.length },
     { id: 'orders', label: 'Sipariş Yönetimi', shortLabel: 'Sipariş', icon: <Package className="w-4 h-4" />, badge: pendingOrders.length },
     { id: 'store', label: 'Store & Ürün Yönetimi', shortLabel: 'Store', icon: <ShoppingBag className="w-4 h-4" /> },
     { id: 'content', label: 'Müzik, Sözlük, Galeri, Telefon & Hakkında', shortLabel: 'İçerik', icon: <BookOpen className="w-4 h-4" /> },
@@ -7523,156 +7560,6 @@ export function DashboardView({
                 </div>
               </div>
 
-              {/* Günlük Otomatik Bildirimler (3 Vakit) */}
-              {(() => {
-                const approvedWords = lugatEntries.filter(
-                  (e) => !e.approvalStatus || e.approvalStatus === 'approved'
-                );
-                const todayPreview = buildDailyNotificationsForDay(
-                  approvedWords,
-                  getIstanbulDateParts().dayNumber,
-                  dailyDraft
-                );
-                return (
-                  <div className="bg-white dark:bg-[#191B20] rounded-3xl border border-[#ECECEF] dark:border-[#2A2D36] p-5 sm:p-6 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-9 h-9 rounded-xl bg-[#C4A46B]/18 text-[#8F6F36] dark:text-[#E5C17B] flex items-center justify-center shrink-0">
-                          <Sparkles className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h2 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
-                            Günlük Otomatik Bildirimler (3 Vakit)
-                          </h2>
-                          <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">
-                            Her gün belirlenen saatlerde tüm üyelere otomatik sırayla sözlük kelimesi, sözlük katkısı ve mağaza hatırlatması gider.
-                          </p>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={dailyDraft.enabled}
-                        onClick={async () => {
-                          const prevDaily = dailyDraft;
-                          const updated = { ...dailyDraft, enabled: !dailyDraft.enabled };
-                          setDailyDraft(updated);
-                          const ok = await onUpdateDailyNotificationConfig?.(updated);
-                          if (ok === false) {
-                            setDailyDraft(prevDaily);
-                            return;
-                          }
-                          dailyDirtyRef.current = false;
-                          lastDailyPropJsonRef.current = JSON.stringify(
-                            normalizeDailyNotificationConfig(updated)
-                          );
-                        }}
-                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
-                          dailyDraft.enabled
-                            ? 'bg-[#25865B]/12 border-[#25865B]/30 text-[#25865B] dark:text-[#4ADE80]'
-                            : 'bg-[#F7F7F5] dark:bg-[#111215] border-[#ECECEF] dark:border-[#2A2D36] text-[#85858B] dark:text-[#A1A5B0]'
-                        }`}
-                      >
-                        <span>{dailyDraft.enabled ? 'Otomatik Gönderim Açık' : 'Duraklatıldı'}</span>
-                        <span
-                          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                            dailyDraft.enabled ? 'bg-[#25865B]' : 'bg-[#D1D5DB] dark:bg-[#2A2D36]'
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                              dailyDraft.enabled ? 'translate-x-4.5' : 'translate-x-1'
-                            }`}
-                          />
-                        </span>
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      {todayPreview.map((slotItem, idx) => {
-                        const timeVal =
-                          idx === 0
-                            ? dailyDraft.slot1Time
-                            : idx === 1
-                            ? dailyDraft.slot2Time
-                            : dailyDraft.slot3Time;
-                        const onTimeChange = (val: string) => {
-                          dailyDirtyRef.current = true;
-                          setDailyDraft((prev) =>
-                            idx === 0
-                              ? { ...prev, slot1Time: val }
-                              : idx === 1
-                              ? { ...prev, slot2Time: val }
-                              : { ...prev, slot3Time: val }
-                          );
-                        };
-                        return (
-                          <div
-                            key={slotItem.id}
-                            className="rounded-2xl bg-[#F7F7F5] dark:bg-[#111215] border border-[#ECECEF] dark:border-[#2A2D36] p-3.5 flex flex-col justify-between gap-2.5"
-                          >
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#981F35] dark:text-[#E56B7F]">
-                                  {idx === 2 ? (
-                                    <ShoppingBag className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <BookOpen className="w-3.5 h-3.5" />
-                                  )}
-                                  <span>{idx + 1}. Bildirim</span>
-                                </span>
-                                <input
-                                  type="time"
-                                  aria-label={`${idx + 1}. bildirim saati`}
-                                  value={timeVal}
-                                  onChange={(e) => onTimeChange(e.target.value)}
-                                  className="px-2 py-1 rounded-lg border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] font-mono text-xs font-semibold text-[#202124] dark:text-[#F3F4F6]"
-                                />
-                              </div>
-                              <p className="text-xs font-bold text-[#202124] dark:text-[#F3F4F6] pt-1">
-                                {slotItem.title}
-                              </p>
-                              <p className="text-[11px] text-[#5E5E64] dark:text-[#A1A5B0] leading-relaxed">
-                                {slotItem.detail}
-                              </p>
-                            </div>
-                            <p className="text-[10px] font-medium text-[#85858B] dark:text-[#A1A5B0]">
-                              {idx === 0
-                                ? `Sözlükten sırayla (${approvedWords.length} kelime)`
-                                : idx === 1
-                                ? 'Hedef: Yöresel Sözlük sayfası'
-                                : 'Hedef: Dernek Store satış sayfası'}
-                            </p>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 pt-1">
-                      <p className="text-[11px] text-[#85858B] dark:text-[#A1A5B0]">
-                        Saatler Türkiye saatine (TSİ) göre otomatik çalışır.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const ok = await onUpdateDailyNotificationConfig?.(dailyDraft);
-                          if (ok !== false) {
-                            dailyDirtyRef.current = false;
-                            lastDailyPropJsonRef.current = JSON.stringify(
-                              normalizeDailyNotificationConfig(dailyDraft)
-                            );
-                          }
-                        }}
-                        className="min-h-[38px] px-4 rounded-xl bg-[#202124] dark:bg-[#981F35] hover:bg-black dark:hover:bg-[#681525] text-white text-xs font-semibold cursor-pointer"
-                      >
-                        Saatleri Kaydet
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
-
               {/* Anlık veya Tarih-Saat Zamanlamalı Bildirim Formu */}
               <form
                 onSubmit={(e) => {
@@ -7908,6 +7795,705 @@ export function DashboardView({
               </div>
             </div>
           )}
+
+          {/* 11. BİLDİRİM HAVUZU & GÜNLÜK OTOMATİK BİLDİRİMLER (Üç Nokta Menüsünden Açılır) */}
+          {section === 'notificationPool' && (() => {
+            const approvedWords = lugatEntries.filter(
+              (e) => !e.approvalStatus || e.approvalStatus === 'approved'
+            );
+            const activeDailyCount = dailyDraft.dailyCount ?? DEFAULT_DAILY_COUNT;
+            const activeTimes =
+              dailyDraft.slotTimes && dailyDraft.slotTimes.length > 0
+                ? dailyDraft.slotTimes
+                : DEFAULT_DAILY_SLOT_TIMES;
+            const activeMixMode: DailyPoolMixMode = dailyDraft.poolMixMode || 'balanced';
+            const todayPreview = buildDailyNotificationsForDay(
+              approvedWords,
+              getIstanbulDateParts().dayNumber,
+              dailyDraft,
+              notificationPool
+            );
+            const hasQuietHourSlot = todayPreview.some((item) =>
+              isQuietHourTime(item.slotTime)
+            );
+            const activePoolItems = notificationPool.filter((i) => i.active !== false);
+            const poolSlotsPerDay = todayPreview.filter((s) => s.source === 'pool').length;
+
+            const updateSlotTimeAt = (idx: number, val: string) => {
+              dailyDirtyRef.current = true;
+              setDailyDraft((prev) => {
+                const base = [...(prev.slotTimes || DEFAULT_DAILY_SLOT_TIMES)];
+                while (base.length < 8) {
+                  base.push(DEFAULT_DAILY_SLOT_TIMES[base.length] || '12:00');
+                }
+                base[idx] = val;
+                return {
+                  ...prev,
+                  slotTimes: base,
+                  slot1Time: base[0] || prev.slot1Time,
+                  slot2Time: base[1] || prev.slot2Time,
+                  slot3Time: base[2] || prev.slot3Time,
+                };
+              });
+            };
+
+            return (
+              <div className="space-y-5 max-w-3xl">
+                {/* Günlük Otomatik Bildirimler (5 Vakit) */}
+                <div className="bg-white dark:bg-[#191B20] rounded-3xl border border-[#ECECEF] dark:border-[#2A2D36] p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-[#C4A46B]/18 text-[#8F6F36] dark:text-[#E5C17B] flex items-center justify-center shrink-0">
+                        <Sparkles className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h2 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
+                          Günlük Otomatik Bildirimler ({activeDailyCount} Vakit)
+                        </h2>
+                        <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">
+                          Gün içine dengeli yayılmış saatlerde sözlük, mağaza ve bildirim havuzunuzdan otomatik bildirim gönderilir.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={dailyDraft.enabled}
+                      onClick={async () => {
+                        const prevDaily = dailyDraft;
+                        const updated = normalizeDailyNotificationConfig({
+                          ...dailyDraft,
+                          enabled: !dailyDraft.enabled,
+                        });
+                        setDailyDraft(updated);
+                        const ok = await onUpdateDailyNotificationConfig?.(updated);
+                        if (ok === false) {
+                          setDailyDraft(prevDaily);
+                          return;
+                        }
+                        dailyDirtyRef.current = false;
+                        lastDailyPropJsonRef.current = JSON.stringify(updated);
+                      }}
+                      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                        dailyDraft.enabled
+                          ? 'bg-[#25865B]/12 border-[#25865B]/30 text-[#25865B] dark:text-[#4ADE80]'
+                          : 'bg-[#F7F7F5] dark:bg-[#111215] border-[#ECECEF] dark:border-[#2A2D36] text-[#85858B] dark:text-[#A1A5B0]'
+                      }`}
+                    >
+                      <span>{dailyDraft.enabled ? 'Otomatik Gönderim Açık' : 'Duraklatıldı'}</span>
+                      <span
+                        className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                          dailyDraft.enabled ? 'bg-[#25865B]' : 'bg-[#D1D5DB] dark:bg-[#2A2D36]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                            dailyDraft.enabled ? 'translate-x-4.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Günlük Sayı & Dağıtım Modu Seçimi */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="rounded-2xl bg-[#F7F7F5] dark:bg-[#111215] border border-[#ECECEF] dark:border-[#2A2D36] p-3.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-[#202124] dark:text-[#F3F4F6]">
+                          Günlük Otomatik Bildirim Sayısı
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#981F35] dark:text-[#E56B7F]">
+                          {activeDailyCount} mesaj / gün
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-6 gap-1.5">
+                        {[3, 4, 5, 6, 7, 8].map((cnt) => (
+                          <button
+                            key={cnt}
+                            type="button"
+                            onClick={() => {
+                              dailyDirtyRef.current = true;
+                              setDailyDraft((prev) => ({
+                                ...prev,
+                                dailyCount: cnt,
+                              }));
+                            }}
+                            className={`min-h-[34px] rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                              activeDailyCount === cnt
+                                ? 'bg-[#981F35] text-white'
+                                : 'bg-white dark:bg-[#191B20] border border-[#ECECEF] dark:border-[#2A2D36] text-[#5E5E64] dark:text-[#A1A5B0] hover:text-[#202124] dark:hover:text-[#F3F4F6]'
+                            }`}
+                          >
+                            {cnt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl bg-[#F7F7F5] dark:bg-[#111215] border border-[#ECECEF] dark:border-[#2A2D36] p-3.5 space-y-2">
+                      <label
+                        htmlFor="pool-mix-mode-select"
+                        className="block text-[11px] font-bold text-[#202124] dark:text-[#F3F4F6]"
+                      >
+                        Havuz & Otomatik Mesaj Dağıtım Modu
+                      </label>
+                      <select
+                        id="pool-mix-mode-select"
+                        value={activeMixMode}
+                        onChange={(e) => {
+                          dailyDirtyRef.current = true;
+                          setDailyDraft((prev) => ({
+                            ...prev,
+                            poolMixMode: e.target.value as DailyPoolMixMode,
+                          }));
+                        }}
+                        className="w-full min-h-[36px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3 text-xs font-semibold text-[#202124] dark:text-[#F3F4F6]"
+                      >
+                        <option value="balanced">
+                          Karışık (1 Sözlük + Havuzdan Karışık + 1 Store)
+                        </option>
+                        <option value="pool_priority">
+                          Havuz Ağırlıklı (1 Sözlük + Kalanı Havuzdan)
+                        </option>
+                        <option value="pool_only">
+                          Tamamı Bildirim Havuzundan (Karışık)
+                        </option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {hasQuietHourSlot && (
+                    <div className="rounded-2xl bg-[#C4A46B]/14 border border-[#C4A46B]/35 px-3.5 py-2.5 flex items-center gap-2 text-[11px] font-medium text-[#7B5A1F] dark:text-[#E5C17B]">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        Seçili saatlerden bazıları gece sessiz saatlerine (21:30 – 08:30) denk geliyor. Üyeleri rahatsız etmemek için gündüz saatlerini tercih etmeniz önerilir.
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {todayPreview.map((slotItem, idx) => {
+                      const timeVal =
+                        activeTimes[idx] || DEFAULT_DAILY_SLOT_TIMES[idx] || '12:00';
+                      const sourceLabel =
+                        slotItem.source === 'pool'
+                          ? 'Havuz · Karışık'
+                          : slotItem.source === 'dictionary'
+                          ? 'Yöresel Sözlük'
+                          : slotItem.source === 'store'
+                          ? 'Dernek Store'
+                          : 'Topluluk';
+                      return (
+                        <div
+                          key={slotItem.id}
+                          className="rounded-2xl bg-[#F7F7F5] dark:bg-[#111215] border border-[#ECECEF] dark:border-[#2A2D36] p-3.5 flex flex-col justify-between gap-2.5"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#981F35] dark:text-[#E56B7F]">
+                                {slotItem.source === 'store' ? (
+                                  <ShoppingBag className="w-3.5 h-3.5" />
+                                ) : slotItem.source === 'pool' ? (
+                                  <Shuffle className="w-3.5 h-3.5" />
+                                ) : (
+                                  <BookOpen className="w-3.5 h-3.5" />
+                                )}
+                                <span>{idx + 1}. Bildirim</span>
+                              </span>
+                              <input
+                                type="time"
+                                aria-label={`${idx + 1}. bildirim saati`}
+                                value={timeVal}
+                                onChange={(e) => updateSlotTimeAt(idx, e.target.value)}
+                                className="px-2 py-1 rounded-lg border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] font-mono text-xs font-semibold text-[#202124] dark:text-[#F3F4F6]"
+                              />
+                            </div>
+                            <p className="text-xs font-bold text-[#202124] dark:text-[#F3F4F6] pt-1 line-clamp-1">
+                              {slotItem.title}
+                            </p>
+                            <p className="text-[11px] text-[#5E5E64] dark:text-[#A1A5B0] leading-relaxed line-clamp-3">
+                              {slotItem.detail}
+                            </p>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <span className="text-[10px] font-semibold text-[#85858B] dark:text-[#A1A5B0]">
+                              {sourceLabel}
+                            </span>
+                            {slotItem.source === 'dictionary' && idx === 0 && (
+                              <span className="text-[10px] text-[#85858B] dark:text-[#A1A5B0]">
+                                {approvedWords.length} kelime
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <p className="text-[11px] text-[#85858B] dark:text-[#A1A5B0]">
+                      Türkiye saati (TSİ) ile çalışır. Rahatsız etmemesi için varsayılan aralık 2,5 saattir (09:30–19:30).
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          dailyDirtyRef.current = true;
+                          setDailyDraft((prev) => ({
+                            ...prev,
+                            dailyCount: DEFAULT_DAILY_COUNT,
+                            slotTimes: [...DEFAULT_DAILY_SLOT_TIMES],
+                            slot1Time: DEFAULT_DAILY_SLOT_TIMES[0],
+                            slot2Time: DEFAULT_DAILY_SLOT_TIMES[1],
+                            slot3Time: DEFAULT_DAILY_SLOT_TIMES[2],
+                          }));
+                        }}
+                        className="min-h-[38px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] text-xs font-semibold text-[#5E5E64] dark:text-[#A1A5B0] hover:text-[#202124] dark:hover:text-[#F3F4F6] cursor-pointer"
+                      >
+                        Dengeli 5 Vakit Önerisi
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const normalized = normalizeDailyNotificationConfig(dailyDraft);
+                          const ok = await onUpdateDailyNotificationConfig?.(normalized);
+                          if (ok !== false) {
+                            setDailyDraft(normalized);
+                            dailyDirtyRef.current = false;
+                            lastDailyPropJsonRef.current = JSON.stringify(normalized);
+                          }
+                        }}
+                        className="min-h-[38px] px-4 rounded-xl bg-[#202124] dark:bg-[#981F35] hover:bg-black dark:hover:bg-[#681525] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Saatleri ve Ayarları Kaydet
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bildirim Havuzu (50-60+ Toplu Yükleme & Karışık Gönderim) */}
+                <div className="bg-white dark:bg-[#191B20] rounded-3xl border border-[#ECECEF] dark:border-[#2A2D36] p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-[#981F35]/10 dark:bg-[#981F35]/20 text-[#981F35] dark:text-[#E56B7F] flex items-center justify-center shrink-0">
+                        <Layers className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h2 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
+                          Bildirim Havuzu ({activePoolItems.length} Aktif / {notificationPool.length} Toplam)
+                        </h2>
+                        <p className="text-xs text-[#85858B] dark:text-[#A1A5B0] mt-0.5">
+                          Buraya tek tek veya topluca 50–60+ bildirim yükleyebilirsiniz. Sistem havuzdan karışık seçim yapar ve havuzdaki tüm bildirimler gönderilmeden aynı mesajı tekrar etmez.
+                        </p>
+                      </div>
+                    </div>
+
+                    {activePoolItems.length > 0 && poolSlotsPerDay > 0 && (
+                      <span className="text-[11px] font-semibold px-2.5 py-1 rounded-xl bg-[#25865B]/12 text-[#25865B] dark:text-[#4ADE80] shrink-0">
+                        ~{Math.max(1, Math.ceil(activePoolItems.length / poolSlotsPerDay))} günde 1 tam tur ({poolSlotsPerDay}/gün)
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Ekleme Sekmeleri: Toplu Yükle vs Tek Tek */}
+                  <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#F7F7F5] dark:bg-[#111215] border border-[#ECECEF] dark:border-[#2A2D36]">
+                    <button
+                      type="button"
+                      onClick={() => setPoolInputTab('bulk')}
+                      className={`min-h-[38px] rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        poolInputTab === 'bulk'
+                          ? 'bg-[#981F35] text-white shadow-xs'
+                          : 'text-[#85858B] dark:text-[#A1A5B0] hover:text-[#202124] dark:hover:text-[#F3F4F6]'
+                      }`}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Toplu Yükle (50–60+)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPoolInputTab('single')}
+                      className={`min-h-[38px] rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        poolInputTab === 'single'
+                          ? 'bg-[#981F35] text-white shadow-xs'
+                          : 'text-[#85858B] dark:text-[#A1A5B0] hover:text-[#202124] dark:hover:text-[#F3F4F6]'
+                      }`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tek Bildirim Ekle</span>
+                    </button>
+                  </div>
+
+                  {poolInputTab === 'bulk' ? (
+                    <div className="space-y-3 rounded-2xl bg-[#F7F7F5] dark:bg-[#111215] border border-[#ECECEF] dark:border-[#2A2D36] p-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="pool-bulk-default-title"
+                            className="block text-[11px] font-bold text-[#202124] dark:text-[#F3F4F6] mb-1"
+                          >
+                            Varsayılan Başlık (Sadece metin yazılan satırlar için)
+                          </label>
+                          <input
+                            id="pool-bulk-default-title"
+                            type="text"
+                            value={poolBulkDefaultTitle}
+                            onChange={(e) => setPoolBulkDefaultTitle(e.target.value)}
+                            placeholder="Şıhlı Derneği"
+                            className="w-full min-h-[38px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="pool-bulk-target-tab"
+                            className="block text-[11px] font-bold text-[#202124] dark:text-[#F3F4F6] mb-1"
+                          >
+                            Tıklandığında Açılacak Sayfa
+                          </label>
+                          <select
+                            id="pool-bulk-target-tab"
+                            value={poolBulkTargetTab}
+                            onChange={(e) => setPoolBulkTargetTab(e.target.value as NavTab)}
+                            className="w-full min-h-[38px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3 text-xs font-semibold text-[#202124] dark:text-[#F3F4F6]"
+                          >
+                            <option value="home">Ana Sayfa (Topluluk Akışı)</option>
+                            <option value="announcements">Duyurular Sayfası</option>
+                            <option value="store">Dernek Store (Satış)</option>
+                            <option value="services">Hizmetler & Yöresel Sözlük</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                          <label
+                            htmlFor="pool-bulk-textarea"
+                            className="text-[11px] font-bold text-[#202124] dark:text-[#F3F4F6]"
+                          >
+                            Toplu Bildirim Listesi (Her satıra 1 bildirim)
+                          </label>
+                          <label className="text-[11px] font-semibold text-[#981F35] dark:text-[#E56B7F] hover:underline cursor-pointer inline-flex items-center gap-1">
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>TXT / CSV Yükle</span>
+                            <input
+                              type="file"
+                              accept=".txt,.csv,text/plain,text/csv"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                const reader = new FileReader();
+                                reader.onload = () => {
+                                  if (typeof reader.result === 'string') {
+                                    setPoolBulkText((prev) =>
+                                      prev.trim()
+                                        ? `${prev.trim()}\n${reader.result}`
+                                        : String(reader.result)
+                                    );
+                                  }
+                                };
+                                reader.readAsText(file, 'utf-8');
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        </div>
+                        <textarea
+                          id="pool-bulk-textarea"
+                          rows={7}
+                          value={poolBulkText}
+                          onChange={(e) => setPoolBulkText(e.target.value)}
+                          placeholder={`Örnek formatlar (50–60 satırı alt alta yapıştırabilirsiniz):\nBaşlık | Mesaj metni\nHayırlı Cumalar | Köyümüz ve tüm hemşehrilerimiz için hayırlı, bereketli cumalar dileriz.\nŞıhlı Yaylası | Hafta sonu yayla buluşması ve etkinlik takvimi için uygulamayı inceleyin.`}
+                          className="w-full rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] p-3 text-xs leading-relaxed text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
+                        />
+                        <p className="text-[10px] text-[#85858B] dark:text-[#A1A5B0] mt-1">
+                          İsterseniz "Başlık | Mesaj" şeklinde, isterseniz Excel&apos;den 2 sütun kopyalayarak veya doğrudan düz cümleler halinde yapıştırabilirsiniz.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="text-xs font-semibold text-[#5E5E64] dark:text-[#A1A5B0]">
+                          Algılanan:{' '}
+                          <strong className="text-[#202124] dark:text-[#F3F4F6]">
+                            {parsedBulkPreview.length} bildirim
+                          </strong>
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {poolBulkText.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => setPoolBulkText('')}
+                              className="min-h-[36px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] text-xs font-semibold text-[#85858B] cursor-pointer"
+                            >
+                              Temizle
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={parsedBulkPreview.length === 0 || poolSaving}
+                            onClick={async () => {
+                              if (parsedBulkPreview.length === 0 || !onUpdateNotificationPool) {
+                                return;
+                              }
+                              setPoolSaving(true);
+                              const nextPool = [...parsedBulkPreview, ...notificationPool];
+                              const ok = await onUpdateNotificationPool(nextPool);
+                              setPoolSaving(false);
+                              if (ok !== false) {
+                                setPoolBulkText('');
+                              }
+                            }}
+                            className="min-h-[38px] px-4 rounded-xl bg-[#981F35] hover:bg-[#681525] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>
+                              {poolSaving
+                                ? 'Kaydediliyor...'
+                                : `Toplu Havuza Ekle (${parsedBulkPreview.length})`}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 rounded-2xl bg-[#F7F7F5] dark:bg-[#111215] border border-[#ECECEF] dark:border-[#2A2D36] p-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#202124] dark:text-[#F3F4F6] mb-1">
+                            Bildirim Başlığı
+                          </label>
+                          <input
+                            type="text"
+                            value={poolSingleTitle}
+                            onChange={(e) => setPoolSingleTitle(e.target.value)}
+                            placeholder="Örn: Köy Kültürümüzü Yaşatıyoruz"
+                            className="w-full min-h-[38px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#202124] dark:text-[#F3F4F6] mb-1">
+                            Tıklandığında Açılacak Sayfa
+                          </label>
+                          <select
+                            value={poolSingleTargetTab}
+                            onChange={(e) => setPoolSingleTargetTab(e.target.value as NavTab)}
+                            className="w-full min-h-[38px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3 text-xs font-semibold text-[#202124] dark:text-[#F3F4F6]"
+                          >
+                            <option value="home">Ana Sayfa (Topluluk Akışı)</option>
+                            <option value="announcements">Duyurular Sayfası</option>
+                            <option value="store">Dernek Store (Satış)</option>
+                            <option value="services">Hizmetler & Yöresel Sözlük</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#202124] dark:text-[#F3F4F6] mb-1">
+                          Bildirim Mesajı
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={poolSingleDetail}
+                          onChange={(e) => setPoolSingleDetail(e.target.value)}
+                          placeholder="Üyelere gidecek kısa ve samimi bildirim metnini yazın..."
+                          className="w-full rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] p-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
+                        />
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={
+                            !poolSingleTitle.trim() || !poolSingleDetail.trim() || poolSaving
+                          }
+                          onClick={async () => {
+                            if (
+                              !poolSingleTitle.trim() ||
+                              !poolSingleDetail.trim() ||
+                              !onUpdateNotificationPool
+                            ) {
+                              return;
+                            }
+                            setPoolSaving(true);
+                            const item: NotificationPoolItem = {
+                              id: `pool-${Date.now()}`,
+                              title: poolSingleTitle.trim(),
+                              detail: poolSingleDetail.trim(),
+                              targetTab: poolSingleTargetTab,
+                              active: true,
+                              createdAt: new Date().toISOString(),
+                            };
+                            const ok = await onUpdateNotificationPool([item, ...notificationPool]);
+                            setPoolSaving(false);
+                            if (ok !== false) {
+                              setPoolSingleTitle('');
+                              setPoolSingleDetail('');
+                            }
+                          }}
+                          className="min-h-[38px] px-4 rounded-xl bg-[#981F35] hover:bg-[#681525] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Havuza Ekle</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Havuz Listesi */}
+                  {notificationPool.length > 0 && (() => {
+                    const q = poolSearch.trim().toLowerCase();
+                    const filteredPool = notificationPool.filter((item) => {
+                      if (poolFilter === 'active' && item.active === false) return false;
+                      if (poolFilter === 'paused' && item.active !== false) return false;
+                      if (!q) return true;
+                      return (
+                        item.title.toLowerCase().includes(q) ||
+                        item.detail.toLowerCase().includes(q)
+                      );
+                    });
+                    return (
+                      <div className="space-y-3 pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
+                            <div className="relative flex-1 min-w-[160px] max-w-xs">
+                              <Search className="w-3.5 h-3.5 text-[#85858B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="search"
+                                value={poolSearch}
+                                onChange={(e) => setPoolSearch(e.target.value)}
+                                placeholder="Havuzda ara..."
+                                className="w-full min-h-[34px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] pl-8 pr-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
+                              />
+                            </div>
+                            <div className="flex items-center gap-1">
+                              {(['all', 'active', 'paused'] as const).map((f) => (
+                                <button
+                                  key={f}
+                                  type="button"
+                                  onClick={() => setPoolFilter(f)}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                                    poolFilter === f
+                                      ? 'bg-[#202124] dark:bg-[#981F35] text-white'
+                                      : 'bg-[#F7F7F5] dark:bg-[#111215] text-[#5E5E64] dark:text-[#A1A5B0]'
+                                  }`}
+                                >
+                                  {f === 'all' ? 'Tümü' : f === 'active' ? 'Aktif' : 'Pasif'}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {!poolClearConfirm ? (
+                            <button
+                              type="button"
+                              onClick={() => setPoolClearConfirm(true)}
+                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-[#C9364B] hover:bg-[#C9364B]/10 cursor-pointer"
+                            >
+                              Havuzu Temizle
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setPoolClearConfirm(false);
+                                  await onUpdateNotificationPool?.([]);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#C9364B] text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                Evet, Hepsini Sil
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPoolClearConfirm(false)}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#111215] text-[11px] font-semibold text-[#5E5E64] cursor-pointer"
+                              >
+                                İptal
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="max-h-[360px] overflow-y-auto pr-1 space-y-2">
+                          {filteredPool.map((item, idx) => (
+                            <div
+                              key={item.id}
+                              className={`rounded-2xl border p-3 flex items-start justify-between gap-3 ${
+                                item.active !== false
+                                  ? 'bg-[#F7F7F5] dark:bg-[#111215] border-[#ECECEF] dark:border-[#2A2D36]'
+                                  : 'bg-[#F7F7F5]/50 dark:bg-[#111215]/50 border-[#ECECEF] dark:border-[#2A2D36] opacity-65'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-[10px] font-semibold text-[#85858B]">
+                                    #{idx + 1}
+                                  </span>
+                                  <p className="text-xs font-bold text-[#202124] dark:text-[#F3F4F6] truncate">
+                                    {item.title}
+                                  </p>
+                                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-white dark:bg-[#191B20] border border-[#ECECEF] dark:border-[#2A2D36] text-[#5E5E64] dark:text-[#A1A5B0]">
+                                    {item.targetTab === 'announcements'
+                                      ? 'Duyurular'
+                                      : item.targetTab === 'store'
+                                      ? 'Store'
+                                      : item.targetTab === 'services'
+                                      ? 'Hizmetler'
+                                      : 'Ana Sayfa'}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-[#5E5E64] dark:text-[#A1A5B0] leading-relaxed">
+                                  {item.detail}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = notificationPool.map((p) =>
+                                      p.id === item.id ? { ...p, active: p.active === false } : p
+                                    );
+                                    void onUpdateNotificationPool?.(next);
+                                  }}
+                                  aria-label={
+                                    item.active !== false
+                                      ? 'Havuz bildirimini duraklat'
+                                      : 'Havuz bildirimini aktifleştir'
+                                  }
+                                  title={item.active !== false ? 'Duraklat' : 'Aktifleştir'}
+                                  className="p-1.5 rounded-lg text-[#5E5E64] hover:bg-white dark:hover:bg-[#191B20] cursor-pointer"
+                                >
+                                  {item.active !== false ? (
+                                    <Eye className="w-3.5 h-3.5 text-[#25865B]" />
+                                  ) : (
+                                    <EyeOff className="w-3.5 h-3.5 text-[#85858B]" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = notificationPool.filter((p) => p.id !== item.id);
+                                    void onUpdateNotificationPool?.(next);
+                                  }}
+                                  aria-label="Havuz bildirimini sil"
+                                  className="p-1.5 rounded-lg text-[#C9364B] hover:bg-[#C9364B]/10 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                          {filteredPool.length === 0 && (
+                            <p className="text-xs text-[#85858B] text-center py-4">
+                              Arama kriterine uyan havuz bildirimi bulunamadı.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            );
+          })()}
         </main>
       </div>
     </div>

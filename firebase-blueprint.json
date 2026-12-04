@@ -321,7 +321,7 @@
     },
     "/appSettings/{settingId}": {
       "schema": { "$ref": "#/entities/AppSetting" },
-      "description": "Association configuration documents (about, youtube, social, bank, volunteerAreas, seedState)."
+      "description": "Association configuration documents (about, youtube, social, bank, volunteerAreas, dailyNotificationConfig, notificationPool, seedState)."
     },
     "/test/{docId}": {
       "schema": { "$ref": "#/entities/AppSetting" },
