@@ -83,6 +83,7 @@ export const ADMIN_BOOTSTRAP_EMAIL = 'serafettindogan001@gmail.com';
 export const ADMIN_BOOTSTRAP_EMAILS = [
   'serafettindogan001@gmail.com',
   'serafettindoantoplanti@gmail.com',
+  'gaunmt21@gmail.com',
 ];
 export const LEGACY_ADMIN_EMAIL = 'yonetici@sihli.org';
 export const WEB_ADMIN_DEV_URL = WEB_APP_ORIGIN;
@@ -113,6 +114,26 @@ function setCachedMemberAuthKey(authKey: string | null): void {
     }
   } catch {
     // Ignore storage errors
+  }
+}
+
+export interface RemoteSaveResult {
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
+let activeMutations = 0;
+let mutationEpoch = 0;
+
+async function runTrackedMutation<T>(fn: () => Promise<T>): Promise<T> {
+  activeMutations += 1;
+  mutationEpoch += 1;
+  try {
+    return await fn();
+  } finally {
+    activeMutations = Math.max(0, activeMutations - 1);
+    mutationEpoch += 1;
   }
 }
 
@@ -309,7 +330,12 @@ export async function signInAdminWithGoogle(): Promise<GoogleAuthAttemptResult> 
         error: `Bu Google hesabı (${cred.user.email || 'bilinmiyor'}) yönetici yetkisine sahip değil. Lütfen ${ADMIN_BOOTSTRAP_EMAIL} hesabıyla giriş yapın.`,
       };
     }
-    await apiRequest('/api/auth/google-session', { method: 'POST' }).catch(() => undefined);
+    const gsRes = await apiRequest<{ ok: boolean; token?: string }>('/api/auth/google-session', {
+      method: 'POST',
+    }).catch(() => null);
+    if (gsRes?.ok && gsRes.data?.token) {
+      setApiSessionToken(gsRes.data.token);
+    }
     return { ok: true, user: cred.user };
   } catch (err) {
     return formatGooglePopupError(err, envCheck.isIframe);
@@ -330,7 +356,12 @@ export async function signInAdminWithPassword(
       const cred = await signInWithEmailAndPassword(auth, trimmedEmail, trimmedPassword);
       const isAdmin = await checkIsFirebaseAdmin(cred.user);
       if (isAdmin) {
-        await apiRequest('/api/auth/google-session', { method: 'POST' }).catch(() => undefined);
+        const gsRes = await apiRequest<{ ok: boolean; token?: string }>('/api/auth/google-session', {
+          method: 'POST',
+        }).catch(() => null);
+        if (gsRes?.ok && gsRes.data?.token) {
+          setApiSessionToken(gsRes.data.token);
+        }
         return { ok: true, user: cred.user };
       }
     } catch {
@@ -697,7 +728,7 @@ export async function loginMemberFromFirestore(
     };
   }
 
-  if (!isUnreachableApiResult(res)) {
+  if (!isUnreachableApiResult(res) && res.status !== 404) {
     return {
       ok: false,
       foundPhoneButWrongPassword: Boolean(res.data?.foundPhoneButWrongPassword),
@@ -974,405 +1005,543 @@ export async function savePublicCatalogDoc(
   colName: string,
   docId: string,
   data: Record<string, unknown>
-): Promise<void> {
-  const safeId = sanitizeFirestoreId(docId);
-  if (colName === 'products') {
-    const res = await apiRequest(`/api/admin/products/${encodeURIComponent(safeId)}`, {
+): Promise<RemoteSaveResult> {
+  return runTrackedMutation(async () => {
+    const safeId = sanitizeFirestoreId(docId);
+    const payload = { ...data, id: safeId, isPublic: true };
+    const endpoint =
+      colName === 'products'
+        ? `/api/admin/products/${encodeURIComponent(safeId)}`
+        : `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`;
+
+    const res = await apiRequest(endpoint, {
       method: 'PUT',
-      body: { ...data, id: safeId, isPublic: true },
+      body: payload,
       requireToken: true,
     });
+
+    if (res.ok) {
+      if (auth.currentUser) {
+        void setDoc(doc(db, colName, safeId), stripUndefined(payload)).catch(() => undefined);
+      }
+      return { ok: true };
+    }
+
     if (isUnreachableApiResult(res) && auth.currentUser) {
-      await setDoc(
-        doc(db, 'products', safeId),
-        stripUndefined({ ...data, id: safeId, isPublic: true })
-      ).catch(() => undefined);
+      try {
+        await setDoc(doc(db, colName, safeId), stripUndefined(payload));
+        return { ok: true };
+      } catch {
+        return {
+          ok: false,
+          status: res.status,
+          error: 'Kayıt bulut veritabanına yazılamadı. Lütfen tekrar deneyin.',
+        };
+      }
     }
-    return;
-  }
-  const res = await apiRequest(
-    `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
-    {
-      method: 'PUT',
-      body: { ...data, id: safeId, isPublic: true },
-      requireToken: true,
-    }
-  );
-  if (isUnreachableApiResult(res) && auth.currentUser) {
-    await setDoc(
-      doc(db, colName, safeId),
-      stripUndefined({ ...data, id: safeId, isPublic: true })
-    ).catch(() => undefined);
-  }
+
+    return {
+      ok: false,
+      status: res.status,
+      error: res.error || 'Kayıt sunucuya kaydedilemedi.',
+    };
+  });
 }
 
 export async function saveCollectionDoc(
   colName: string,
   docId: string,
   data: Record<string, unknown>
-): Promise<void> {
-  const safeId = sanitizeFirestoreId(docId);
+): Promise<RemoteSaveResult> {
+  return runTrackedMutation(async () => {
+    const safeId = sanitizeFirestoreId(docId);
+    const payload = { ...data, id: safeId };
 
-  if (colName === 'announcements') {
-    if (data.approvalStatus === 'pending' && !data.published) {
-      const subRes = await apiRequest('/api/submissions/announcement', {
-        method: 'POST',
-        body: { ...data, id: safeId },
-        requireToken: true,
-      });
-      if (subRes.ok) return;
-      if (isUnreachableApiResult(subRes)) {
-        await setDoc(doc(db, 'announcements', safeId), stripUndefined({ ...data, id: safeId })).catch(
-          () => undefined
-        );
-        return;
+    const mirrorFirestoreBestEffort = () => {
+      if (auth.currentUser) {
+        void setDoc(doc(db, colName, safeId), stripUndefined(payload)).catch(() => undefined);
       }
-    }
-    const adminRes = await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
-      method: 'PUT',
-      body: { ...data, id: safeId },
-      requireToken: true,
-    });
-    if (isUnreachableApiResult(adminRes) && auth.currentUser) {
-      await setDoc(doc(db, 'announcements', safeId), stripUndefined({ ...data, id: safeId })).catch(
-        () => undefined
-      );
-    }
-    return;
-  }
+    };
 
-  if (colName === 'posts') {
-    if (data.approvalStatus === 'pending') {
-      const subRes = await apiRequest('/api/posts', {
-        method: 'POST',
-        body: { ...data, id: safeId },
-        requireToken: true,
-      });
-      if (subRes.ok) return;
-      if (isUnreachableApiResult(subRes)) {
-        await setDoc(doc(db, 'posts', safeId), stripUndefined({ ...data, id: safeId })).catch(
-          () => undefined
-        );
-        return;
+    const tryFallbackFirestore = async (
+      res: { status: number; error?: string; unreachable?: boolean; ok: boolean; data?: unknown },
+      requireAuthForFallback = true
+    ): Promise<RemoteSaveResult> => {
+      if (isUnreachableApiResult(res) && (!requireAuthForFallback || auth.currentUser)) {
+        try {
+          await setDoc(doc(db, colName, safeId), stripUndefined(payload));
+          return { ok: true };
+        } catch {
+          return {
+            ok: false,
+            status: res.status,
+            error: 'Kayıt bulut veritabanına yazılamadı.',
+          };
+        }
       }
-    }
-    const adminRes = await apiRequest(`/api/admin/posts/${encodeURIComponent(safeId)}`, {
-      method: 'PUT',
-      body: { ...data, id: safeId },
-      requireToken: true,
-    });
-    if (isUnreachableApiResult(adminRes) && auth.currentUser) {
-      await setDoc(doc(db, 'posts', safeId), stripUndefined({ ...data, id: safeId })).catch(
-        () => undefined
-      );
-    }
-    return;
-  }
+      return {
+        ok: false,
+        status: res.status,
+        error: res.error || 'Kayıt sunucuya kaydedilemedi.',
+      };
+    };
 
-  if (colName === 'lugatEntries') {
-    if (data.approvalStatus === 'pending') {
-      const subRes = await apiRequest('/api/submissions/lugat', {
-        method: 'POST',
-        body: { ...data, id: safeId },
-        requireToken: true,
-      });
-      if (subRes.ok) return;
-      if (isUnreachableApiResult(subRes)) {
-        await setDoc(
-          doc(db, 'lugatEntries', safeId),
-          stripUndefined({ ...data, id: safeId })
-        ).catch(() => undefined);
-        return;
+    if (colName === 'announcements') {
+      if (data.approvalStatus === 'pending' && !data.published) {
+        const subRes = await apiRequest('/api/submissions/announcement', {
+          method: 'POST',
+          body: payload,
+          requireToken: true,
+        });
+        if (subRes.ok) {
+          mirrorFirestoreBestEffort();
+          return { ok: true };
+        }
+        if (isUnreachableApiResult(subRes)) {
+          return tryFallbackFirestore(subRes, false);
+        }
       }
-    }
-    const adminRes = await apiRequest(`/api/admin/lugat/${encodeURIComponent(safeId)}`, {
-      method: 'PUT',
-      body: { ...data, id: safeId },
-      requireToken: true,
-    });
-    if (isUnreachableApiResult(adminRes) && auth.currentUser) {
-      await setDoc(
-        doc(db, 'lugatEntries', safeId),
-        stripUndefined({ ...data, id: safeId })
-      ).catch(() => undefined);
-    }
-    return;
-  }
-
-  if (colName === 'galleryPhotos') {
-    if (data.approvalStatus === 'pending') {
-      const subRes = await apiRequest('/api/submissions/gallery', {
-        method: 'POST',
-        body: { ...data, id: safeId },
-        requireToken: true,
-      });
-      if (subRes.ok) return;
-      if (isUnreachableApiResult(subRes)) {
-        await setDoc(
-          doc(db, 'galleryPhotos', safeId),
-          stripUndefined({ ...data, id: safeId })
-        ).catch(() => undefined);
-        return;
-      }
-    }
-    const adminRes = await apiRequest(
-      `/api/admin/collection/galleryPhotos/${encodeURIComponent(safeId)}`,
-      {
+      const adminRes = await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
         method: 'PUT',
-        body: { ...data, id: safeId },
+        body: payload,
         requireToken: true,
+      });
+      if (adminRes.ok) {
+        mirrorFirestoreBestEffort();
+        return { ok: true };
       }
-    );
-    if (isUnreachableApiResult(adminRes) && auth.currentUser) {
-      await setDoc(
-        doc(db, 'galleryPhotos', safeId),
-        stripUndefined({ ...data, id: safeId })
-      ).catch(() => undefined);
+      return tryFallbackFirestore(adminRes, true);
     }
-    return;
-  }
 
-  if (colName === 'notifications') {
-    const res = await apiRequest('/api/admin/notifications', {
-      method: 'POST',
-      body: { ...data, id: safeId },
-      requireToken: true,
-    });
-    if (isUnreachableApiResult(res) && auth.currentUser) {
-      await setDoc(
-        doc(db, 'notifications', safeId),
-        stripUndefined({ ...data, id: safeId })
-      ).catch(() => undefined);
-    }
-    return;
-  }
-
-  if (
-    colName === 'eventApplications' ||
-    colName === 'jobApplications' ||
-    colName === 'contactMessages' ||
-    colName === 'aidRequests' ||
-    colName === 'volunteers' ||
-    colName === 'reports'
-  ) {
-    const adminRes = await apiRequest(
-      `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
-      {
+    if (colName === 'posts') {
+      if (data.approvalStatus === 'pending') {
+        const subRes = await apiRequest('/api/posts', {
+          method: 'POST',
+          body: payload,
+          requireToken: true,
+        });
+        if (subRes.ok) {
+          mirrorFirestoreBestEffort();
+          return { ok: true };
+        }
+        if (isUnreachableApiResult(subRes)) {
+          return tryFallbackFirestore(subRes, false);
+        }
+      }
+      const adminRes = await apiRequest(`/api/admin/posts/${encodeURIComponent(safeId)}`, {
         method: 'PUT',
-        body: { ...data, id: safeId },
+        body: payload,
         requireToken: true,
+      });
+      if (adminRes.ok) {
+        mirrorFirestoreBestEffort();
+        return { ok: true };
       }
-    );
-    if (!adminRes.ok) {
+      return tryFallbackFirestore(adminRes, true);
+    }
+
+    if (colName === 'lugatEntries') {
+      if (data.approvalStatus === 'pending') {
+        const subRes = await apiRequest('/api/submissions/lugat', {
+          method: 'POST',
+          body: payload,
+          requireToken: true,
+        });
+        if (subRes.ok) {
+          mirrorFirestoreBestEffort();
+          return { ok: true };
+        }
+        if (isUnreachableApiResult(subRes)) {
+          return tryFallbackFirestore(subRes, false);
+        }
+      }
+      const adminRes = await apiRequest(`/api/admin/lugat/${encodeURIComponent(safeId)}`, {
+        method: 'PUT',
+        body: payload,
+        requireToken: true,
+      });
+      if (adminRes.ok) {
+        mirrorFirestoreBestEffort();
+        return { ok: true };
+      }
+      return tryFallbackFirestore(adminRes, true);
+    }
+
+    if (colName === 'galleryPhotos') {
+      if (data.approvalStatus === 'pending') {
+        const subRes = await apiRequest('/api/submissions/gallery', {
+          method: 'POST',
+          body: payload,
+          requireToken: true,
+        });
+        if (subRes.ok) {
+          mirrorFirestoreBestEffort();
+          return { ok: true };
+        }
+        if (isUnreachableApiResult(subRes)) {
+          return tryFallbackFirestore(subRes, false);
+        }
+      }
+      const adminRes = await apiRequest(
+        `/api/admin/collection/galleryPhotos/${encodeURIComponent(safeId)}`,
+        {
+          method: 'PUT',
+          body: payload,
+          requireToken: true,
+        }
+      );
+      if (adminRes.ok) {
+        mirrorFirestoreBestEffort();
+        return { ok: true };
+      }
+      return tryFallbackFirestore(adminRes, true);
+    }
+
+    if (colName === 'notifications') {
+      const res = await apiRequest('/api/admin/notifications', {
+        method: 'POST',
+        body: payload,
+        requireToken: true,
+      });
+      if (res.ok) {
+        mirrorFirestoreBestEffort();
+        return { ok: true };
+      }
+      return tryFallbackFirestore(res, true);
+    }
+
+    if (
+      colName === 'eventApplications' ||
+      colName === 'jobApplications' ||
+      colName === 'contactMessages' ||
+      colName === 'aidRequests' ||
+      colName === 'volunteers' ||
+      colName === 'reports'
+    ) {
+      const adminRes = await apiRequest(
+        `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
+        {
+          method: 'PUT',
+          body: payload,
+          requireToken: true,
+        }
+      );
+      if (adminRes.ok) {
+        mirrorFirestoreBestEffort();
+        return { ok: true };
+      }
       const subRes = await apiRequest(`/api/submissions/${encodeURIComponent(colName)}`, {
         method: 'POST',
-        body: { ...data, id: safeId },
+        body: payload,
         requireToken: true,
       });
-      if (isUnreachableApiResult(subRes)) {
-        await setDoc(doc(db, colName, safeId), stripUndefined({ ...data, id: safeId })).catch(
-          () => undefined
-        );
+      if (subRes.ok) {
+        mirrorFirestoreBestEffort();
+        return { ok: true };
       }
+      return tryFallbackFirestore(subRes, false);
     }
-    return;
-  }
 
-  const res = await apiRequest(
-    `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
-    {
-      method: 'PUT',
-      body: { ...data, id: safeId },
-      requireToken: true,
-    }
-  );
-  if (isUnreachableApiResult(res) && auth.currentUser) {
-    await setDoc(doc(db, colName, safeId), stripUndefined({ ...data, id: safeId })).catch(
-      () => undefined
-    );
-  }
-}
-
-export async function deleteCollectionDoc(colName: string, docId: string): Promise<void> {
-  const safeId = sanitizeFirestoreId(docId);
-  let res;
-  if (colName === 'announcements') {
-    res = await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
-      method: 'DELETE',
-      requireToken: true,
-    });
-  } else if (colName === 'posts') {
-    res = await apiRequest(`/api/admin/posts/${encodeURIComponent(safeId)}`, {
-      method: 'DELETE',
-      requireToken: true,
-    });
-  } else if (colName === 'products') {
-    res = await apiRequest(`/api/admin/products/${encodeURIComponent(safeId)}`, {
-      method: 'DELETE',
-      requireToken: true,
-    });
-  } else if (colName === 'lugatEntries') {
-    res = await apiRequest(`/api/admin/lugat/${encodeURIComponent(safeId)}`, {
-      method: 'DELETE',
-      requireToken: true,
-    });
-  } else {
-    res = await apiRequest(
+    const res = await apiRequest(
       `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
       {
-        method: 'DELETE',
+        method: 'PUT',
+        body: payload,
         requireToken: true,
       }
     );
-  }
-  if (isUnreachableApiResult(res) && auth.currentUser) {
-    await deleteDoc(doc(db, colName, safeId)).catch(() => undefined);
-  }
+    if (res.ok) {
+      mirrorFirestoreBestEffort();
+      return { ok: true };
+    }
+    return tryFallbackFirestore(res, true);
+  });
+}
+
+export async function deleteCollectionDoc(
+  colName: string,
+  docId: string
+): Promise<RemoteSaveResult> {
+  return runTrackedMutation(async () => {
+    const safeId = sanitizeFirestoreId(docId);
+    let res;
+    if (colName === 'announcements') {
+      res = await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
+        method: 'DELETE',
+        requireToken: true,
+      });
+    } else if (colName === 'posts') {
+      res = await apiRequest(`/api/admin/posts/${encodeURIComponent(safeId)}`, {
+        method: 'DELETE',
+        requireToken: true,
+      });
+    } else if (colName === 'products') {
+      res = await apiRequest(`/api/admin/products/${encodeURIComponent(safeId)}`, {
+        method: 'DELETE',
+        requireToken: true,
+      });
+    } else if (colName === 'lugatEntries') {
+      res = await apiRequest(`/api/admin/lugat/${encodeURIComponent(safeId)}`, {
+        method: 'DELETE',
+        requireToken: true,
+      });
+    } else {
+      res = await apiRequest(
+        `/api/admin/collection/${encodeURIComponent(colName)}/${encodeURIComponent(safeId)}`,
+        {
+          method: 'DELETE',
+          requireToken: true,
+        }
+      );
+    }
+    if (res.ok) {
+      if (auth.currentUser) {
+        void deleteDoc(doc(db, colName, safeId)).catch(() => undefined);
+      }
+      return { ok: true };
+    }
+    if (isUnreachableApiResult(res) && auth.currentUser) {
+      try {
+        await deleteDoc(doc(db, colName, safeId));
+        return { ok: true };
+      } catch {
+        return { ok: false, status: res.status, error: 'Kayıt bulut veritabanından silinemedi.' };
+      }
+    }
+    return {
+      ok: false,
+      status: res.status,
+      error: res.error || 'Kayıt silinemedi.',
+    };
+  });
 }
 
 export async function updatePostLikesInFirestore(postId: string, likes: number): Promise<void> {
-  const safeId = sanitizeFirestoreId(postId);
-  const res = await apiRequest(`/api/posts/${encodeURIComponent(safeId)}/likes`, {
-    method: 'PUT',
-    body: { likes },
-    requireToken: true,
+  return runTrackedMutation(async () => {
+    const safeId = sanitizeFirestoreId(postId);
+    const res = await apiRequest(`/api/posts/${encodeURIComponent(safeId)}/likes`, {
+      method: 'PUT',
+      body: { likes },
+      requireToken: true,
+    });
+    if (isUnreachableApiResult(res)) {
+      await updateDoc(doc(db, 'posts', safeId), { likes }).catch(() => undefined);
+    }
   });
-  if (isUnreachableApiResult(res)) {
-    await updateDoc(doc(db, 'posts', safeId), { likes }).catch(() => undefined);
-  }
 }
 
 export async function updatePostCommentsInFirestore(
   postId: string,
   comments: CommunityPost['comments']
 ): Promise<void> {
-  const safeId = sanitizeFirestoreId(postId);
-  const res = await apiRequest(`/api/posts/${encodeURIComponent(safeId)}/comments`, {
-    method: 'PUT',
-    body: { comments },
-    requireToken: true,
+  return runTrackedMutation(async () => {
+    const safeId = sanitizeFirestoreId(postId);
+    const res = await apiRequest(`/api/posts/${encodeURIComponent(safeId)}/comments`, {
+      method: 'PUT',
+      body: { comments },
+      requireToken: true,
+    });
+    if (isUnreachableApiResult(res)) {
+      await updateDoc(doc(db, 'posts', safeId), { comments }).catch(() => undefined);
+    }
   });
-  if (isUnreachableApiResult(res)) {
-    await updateDoc(doc(db, 'posts', safeId), { comments }).catch(() => undefined);
-  }
 }
 
 export async function updateAnnouncementRepliesInFirestore(
   annId: string,
   replies: AnnouncementItem['replies']
 ): Promise<void> {
-  const safeId = sanitizeFirestoreId(annId);
-  const res = await apiRequest(`/api/announcements/${encodeURIComponent(safeId)}/replies`, {
-    method: 'PUT',
-    body: { replies: replies || [] },
-    requireToken: true,
+  return runTrackedMutation(async () => {
+    const safeId = sanitizeFirestoreId(annId);
+    const res = await apiRequest(`/api/announcements/${encodeURIComponent(safeId)}/replies`, {
+      method: 'PUT',
+      body: { replies: replies || [] },
+      requireToken: true,
+    });
+    if (isUnreachableApiResult(res)) {
+      await updateDoc(doc(db, 'announcements', safeId), { replies: replies || [] }).catch(
+        () => undefined
+      );
+    }
   });
-  if (isUnreachableApiResult(res)) {
-    await updateDoc(doc(db, 'announcements', safeId), { replies: replies || [] }).catch(
-      () => undefined
-    );
-  }
 }
 
 export async function saveAppSettingDoc(
   settingId: string,
   data: Record<string, unknown>
-): Promise<void> {
-  const safeId = sanitizeFirestoreId(settingId);
-  const res = await apiRequest(`/api/admin/settings/${encodeURIComponent(safeId)}`, {
-    method: 'PUT',
-    body: data,
-    requireToken: true,
+): Promise<RemoteSaveResult> {
+  return runTrackedMutation(async () => {
+    const safeId = sanitizeFirestoreId(settingId);
+    const res = await apiRequest(`/api/admin/settings/${encodeURIComponent(safeId)}`, {
+      method: 'PUT',
+      body: data,
+      requireToken: true,
+    });
+
+    if (res.ok) {
+      if (auth.currentUser) {
+        void setDoc(
+          doc(db, 'appSettings', safeId),
+          stripUndefined({ ...data, isPublic: true })
+        ).catch(() => undefined);
+      }
+      return { ok: true };
+    }
+
+    if (isUnreachableApiResult(res) && auth.currentUser) {
+      try {
+        await setDoc(doc(db, 'appSettings', safeId), stripUndefined({ ...data, isPublic: true }));
+        return { ok: true };
+      } catch {
+        return { ok: false, status: res.status, error: 'Ayar bulut veritabanına yazılamadı.' };
+      }
+    }
+
+    return {
+      ok: false,
+      status: res.status,
+      error: res.error || 'Ayar sunucuya kaydedilemedi.',
+    };
   });
-  if (auth.currentUser) {
-    await setDoc(doc(db, 'appSettings', safeId), stripUndefined({ ...data, isPublic: true })).catch(
-      () => undefined
-    );
-  } else if (isUnreachableApiResult(res)) {
-    // Setting stays locally persisted when admin is not Google-authenticated
-  }
 }
 
 export async function updateMemberStatusByAdmin(
   member: MemberRecord,
   newStatus: MemberRecord['status']
-): Promise<void> {
-  const safeId = sanitizeFirestoreId(member.id);
-  await apiRequest(`/api/admin/members/${encodeURIComponent(safeId)}/status`, {
-    method: 'PUT',
-    body: { status: newStatus },
-    requireToken: true,
-  });
+): Promise<RemoteSaveResult> {
+  return runTrackedMutation(async () => {
+    const safeId = sanitizeFirestoreId(member.id);
+    const res = await apiRequest(`/api/admin/members/${encodeURIComponent(safeId)}/status`, {
+      method: 'PUT',
+      body: { status: newStatus },
+      requireToken: true,
+    });
 
-  if (auth.currentUser) {
-    await Promise.allSettled([
-      updateDoc(doc(db, 'members', safeId), {
-        status: newStatus,
-        serverUpdatedAt: serverTimestamp(),
-      }),
-      setDoc(doc(db, 'memberStatus', safeId), {
-        memberId: safeId,
-        role: member.role || 'Üye',
-        status: newStatus,
-      }),
-      member.authKey
-        ? updateDoc(doc(db, 'memberAuth', member.authKey), {
-            status: newStatus,
-            serverUpdatedAt: serverTimestamp(),
-          })
-        : Promise.resolve(),
-    ]);
-  }
+    if (res.ok && auth.currentUser) {
+      await Promise.allSettled([
+        updateDoc(doc(db, 'members', safeId), {
+          status: newStatus,
+          serverUpdatedAt: serverTimestamp(),
+        }),
+        setDoc(doc(db, 'memberStatus', safeId), {
+          memberId: safeId,
+          role: member.role || 'Üye',
+          status: newStatus,
+        }),
+        member.authKey
+          ? updateDoc(doc(db, 'memberAuth', member.authKey), {
+              status: newStatus,
+              serverUpdatedAt: serverTimestamp(),
+            })
+          : Promise.resolve(),
+      ]);
+      return { ok: true };
+    }
+
+    if (res.ok) {
+      return { ok: true };
+    }
+
+    if (isUnreachableApiResult(res) && auth.currentUser) {
+      await Promise.allSettled([
+        updateDoc(doc(db, 'members', safeId), {
+          status: newStatus,
+          serverUpdatedAt: serverTimestamp(),
+        }),
+        setDoc(doc(db, 'memberStatus', safeId), {
+          memberId: safeId,
+          role: member.role || 'Üye',
+          status: newStatus,
+        }),
+        member.authKey
+          ? updateDoc(doc(db, 'memberAuth', member.authKey), {
+              status: newStatus,
+              serverUpdatedAt: serverTimestamp(),
+            })
+          : Promise.resolve(),
+      ]);
+      return { ok: true };
+    }
+
+    return {
+      ok: false,
+      status: res.status,
+      error: res.error || 'Üye durumu güncellenemedi.',
+    };
+  });
 }
 
 export async function saveOrderWithMirror(
   order: OrderRecord,
   ownerAuthKey?: string
 ): Promise<void> {
-  const res = await apiRequest('/api/orders', {
-    method: 'POST',
-    body: order,
-    requireToken: true,
-  });
-  if (isUnreachableApiResult(res)) {
-    const safeId = sanitizeFirestoreId(order.id);
-    const effectiveAuthKey =
-      ownerAuthKey ||
-      (order as OrderRecord & { ownerAuthKey?: string }).ownerAuthKey ||
-      memoryMemberAuthKey ||
-      undefined;
-    const cleanOrder = stripUndefined({
-      ...order,
-      id: safeId,
-      ownerAuthKey: effectiveAuthKey,
+  return runTrackedMutation(async () => {
+    const res = await apiRequest('/api/orders', {
+      method: 'POST',
+      body: order,
+      requireToken: true,
     });
-    await setDoc(doc(db, 'orders', safeId), cleanOrder).catch(() => undefined);
-    if (effectiveAuthKey) {
-      await setDoc(doc(db, 'memberAuth', effectiveAuthKey, 'orders', safeId), cleanOrder).catch(
-        () => undefined
-      );
+    if (isUnreachableApiResult(res)) {
+      const safeId = sanitizeFirestoreId(order.id);
+      const effectiveAuthKey =
+        ownerAuthKey ||
+        (order as OrderRecord & { ownerAuthKey?: string }).ownerAuthKey ||
+        memoryMemberAuthKey ||
+        undefined;
+      const cleanOrder = stripUndefined({
+        ...order,
+        id: safeId,
+        ownerAuthKey: effectiveAuthKey,
+      });
+      await setDoc(doc(db, 'orders', safeId), cleanOrder).catch(() => undefined);
+      if (effectiveAuthKey) {
+        await setDoc(doc(db, 'memberAuth', effectiveAuthKey, 'orders', safeId), cleanOrder).catch(
+          () => undefined
+        );
+      }
     }
-  }
+  });
 }
 
 export async function updateOrderWithMirror(
   order: OrderRecord & { ownerAuthKey?: string }
-): Promise<void> {
-  const safeId = sanitizeFirestoreId(order.id);
-  const res = await apiRequest(`/api/admin/orders/${encodeURIComponent(safeId)}`, {
-    method: 'PUT',
-    body: {
-      paymentVerified: order.paymentVerified,
-      status: order.status,
-    },
-    requireToken: true,
+): Promise<RemoteSaveResult> {
+  return runTrackedMutation(async () => {
+    const safeId = sanitizeFirestoreId(order.id);
+    const res = await apiRequest(`/api/admin/orders/${encodeURIComponent(safeId)}`, {
+      method: 'PUT',
+      body: {
+        paymentVerified: order.paymentVerified,
+        status: order.status,
+      },
+      requireToken: true,
+    });
+    if (res.ok) {
+      if (auth.currentUser) {
+        void updateDoc(doc(db, 'orders', safeId), {
+          paymentVerified: order.paymentVerified,
+          status: order.status,
+        }).catch(() => undefined);
+      }
+      return { ok: true };
+    }
+    if (isUnreachableApiResult(res) && auth.currentUser) {
+      try {
+        await updateDoc(doc(db, 'orders', safeId), {
+          paymentVerified: order.paymentVerified,
+          status: order.status,
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false, status: res.status, error: 'Sipariş güncellenemedi.' };
+      }
+    }
+    return {
+      ok: false,
+      status: res.status,
+      error: res.error || 'Sipariş güncellenemedi.',
+    };
   });
-  if (isUnreachableApiResult(res) && auth.currentUser) {
-    await updateDoc(doc(db, 'orders', safeId), {
-      paymentVerified: order.paymentVerified,
-      status: order.status,
-    }).catch(() => undefined);
-  }
 }
 
 export async function seedInitialFirestoreData(): Promise<void> {
@@ -1650,9 +1819,9 @@ export function subscribePublicCollections(
 ): () => void {
   let cancelled = false;
 
-  const applyPayload = (data: BootstrapPayload) => {
-    if (cancelled) return;
-    if (Array.isArray(data.announcements) && data.announcements.length > 0) {
+  const applyPayload = (data: BootstrapPayload, startEpoch: number, fromSql = false) => {
+    if (cancelled || activeMutations > 0 || startEpoch !== mutationEpoch) return;
+    if (Array.isArray(data.announcements) && (fromSql || data.announcements.length > 0)) {
       callbacks.onAnnouncements(
         data.announcements.map((a) => ({
           ...a,
@@ -1660,7 +1829,7 @@ export function subscribePublicCollections(
         }))
       );
     }
-    if (Array.isArray(data.posts) && data.posts.length > 0) {
+    if (Array.isArray(data.posts) && (fromSql || data.posts.length > 0)) {
       callbacks.onPosts(
         data.posts.map((p) => ({
           ...p,
@@ -1669,7 +1838,7 @@ export function subscribePublicCollections(
         }))
       );
     }
-    if (Array.isArray(data.products) && data.products.length > 0) {
+    if (Array.isArray(data.products) && (fromSql || data.products.length > 0)) {
       callbacks.onProducts(
         data.products.map((prod) => ({
           ...prod,
@@ -1677,28 +1846,28 @@ export function subscribePublicCollections(
         }))
       );
     }
-    if (Array.isArray(data.promoSlides) && data.promoSlides.length > 0) {
+    if (Array.isArray(data.promoSlides) && (fromSql || data.promoSlides.length > 0)) {
       callbacks.onPromoSlides(data.promoSlides);
     }
-    if (Array.isArray(data.adBanners) && data.adBanners.length > 0) {
+    if (Array.isArray(data.adBanners) && (fromSql || data.adBanners.length > 0)) {
       callbacks.onAdBanners(data.adBanners);
     }
-    if (Array.isArray(data.busSchedules) && data.busSchedules.length > 0) {
+    if (Array.isArray(data.busSchedules) && (fromSql || data.busSchedules.length > 0)) {
       callbacks.onBusSchedules(data.busSchedules);
     }
-    if (Array.isArray(data.dolmusStops) && data.dolmusStops.length > 0) {
+    if (Array.isArray(data.dolmusStops) && (fromSql || data.dolmusStops.length > 0)) {
       callbacks.onDolmusStops(data.dolmusStops);
     }
-    if (Array.isArray(data.boardMembers) && data.boardMembers.length > 0) {
+    if (Array.isArray(data.boardMembers) && (fromSql || data.boardMembers.length > 0)) {
       callbacks.onBoardMembers(data.boardMembers);
     }
-    if (Array.isArray(data.importantPhones) && data.importantPhones.length > 0) {
+    if (Array.isArray(data.importantPhones) && (fromSql || data.importantPhones.length > 0)) {
       callbacks.onImportantPhones(data.importantPhones);
     }
-    if (Array.isArray(data.cultureStories) && data.cultureStories.length > 0) {
+    if (Array.isArray(data.cultureStories) && (fromSql || data.cultureStories.length > 0)) {
       callbacks.onCultureStories(data.cultureStories);
     }
-    if (Array.isArray(data.galleryPhotos) && data.galleryPhotos.length > 0) {
+    if (Array.isArray(data.galleryPhotos) && (fromSql || data.galleryPhotos.length > 0)) {
       callbacks.onGalleryPhotos(
         data.galleryPhotos.map((g) => ({
           ...g,
@@ -1763,7 +1932,8 @@ export function subscribePublicCollections(
   };
 
   const syncOnce = async () => {
-    if (cancelled) return;
+    if (cancelled || activeMutations > 0) return;
+    const syncStartEpoch = mutationEpoch;
     if (isAdmin) {
       const adminRes = await apiRequest<BootstrapPayload>('/api/admin/bootstrap', {
         requireToken: true,
@@ -1783,13 +1953,13 @@ export function subscribePublicCollections(
             // Ignore optional Firestore merge
           }
         }
-        applyPayload(adminRes.data);
+        applyPayload(adminRes.data, syncStartEpoch, true);
         return;
       }
       if (isUnreachableApiResult(adminRes)) {
         const fsPayload = await fetchPublicBootstrapFromFirestore(true);
         if (fsPayload) {
-          applyPayload(fsPayload);
+          applyPayload(fsPayload, syncStartEpoch, false);
           return;
         }
       }
@@ -1797,11 +1967,11 @@ export function subscribePublicCollections(
 
     const pubRes = await apiRequest<BootstrapPayload>('/api/public/bootstrap');
     if (pubRes.ok && pubRes.data) {
-      applyPayload(pubRes.data);
+      applyPayload(pubRes.data, syncStartEpoch, true);
     } else if (isUnreachableApiResult(pubRes)) {
       const fsPayload = await fetchPublicBootstrapFromFirestore(isAdmin);
       if (fsPayload) {
-        applyPayload(fsPayload);
+        applyPayload(fsPayload, syncStartEpoch, false);
       }
     }
 
@@ -1811,7 +1981,13 @@ export function subscribePublicCollections(
         const memRes = await apiRequest<MemberBootstrapPayload>('/api/member/bootstrap', {
           requireToken: true,
         });
-        if (memRes.ok && memRes.data) {
+        if (
+          memRes.ok &&
+          memRes.data &&
+          !cancelled &&
+          activeMutations === 0 &&
+          syncStartEpoch === mutationEpoch
+        ) {
           if (memRes.data.member && callbacks.onMemberSelf) {
             callbacks.onMemberSelf({
               ...memRes.data.member,
@@ -1868,7 +2044,13 @@ export function subscribePublicCollections(
       } else if (memoryMemberAuthKey) {
         try {
           const authSnap = await getDoc(doc(db, 'memberAuth', memoryMemberAuthKey));
-          if (authSnap.exists() && callbacks.onMemberSelf) {
+          if (
+            authSnap.exists() &&
+            callbacks.onMemberSelf &&
+            !cancelled &&
+            activeMutations === 0 &&
+            syncStartEpoch === mutationEpoch
+          ) {
             const data = authSnap.data() as Record<string, unknown>;
             const memberId = String(data.memberId || '');
             let liveStatus: 'Aktif' | 'Onaylandı' | 'Onay Bekliyor' =

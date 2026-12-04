@@ -150,7 +150,7 @@ interface DashboardViewProps {
   posts: CommunityPost[];
   postsCount: number;
   youtubeConfig: YouTubeConfig;
-  onUpdateYouTubeConfig: (next: YouTubeConfig) => void;
+  onUpdateYouTubeConfig: (next: YouTubeConfig) => Promise<boolean> | void;
   isDark: boolean;
   onToggleDark: () => void;
   notificationsEnabled?: boolean;
@@ -203,13 +203,13 @@ interface DashboardViewProps {
   onApproveGalleryPhoto: (photoId: string) => void;
   onRejectGalleryPhoto: (photoId: string) => void;
   aboutConfig: AboutConfig;
-  onUpdateAboutConfig: (next: AboutConfig) => void;
+  onUpdateAboutConfig: (next: AboutConfig) => Promise<boolean> | void;
   boardMembers: BoardMember[];
   onAddBoardMember: (member: Omit<BoardMember, 'id'>) => void;
   onUpdateBoardMember: (member: BoardMember) => void;
   onDeleteBoardMember: (idOrName: string) => void;
   bankTransferInfo: BankTransferConfig;
-  onUpdateBankTransferInfo: (next: BankTransferConfig) => void;
+  onUpdateBankTransferInfo: (next: BankTransferConfig) => Promise<boolean> | void;
   reports: ReportRecord[];
   onResolveReport: (reportId: string) => void;
   onDeleteReport: (reportId: string) => void;
@@ -221,14 +221,14 @@ interface DashboardViewProps {
   onAddBusSchedule: (row: Omit<BusScheduleRow, 'id'>) => void;
   onUpdateBusSchedule: (row: BusScheduleRow) => void;
   onDeleteBusSchedule: (id: string) => void;
-  onAddDolmusStop: (stop: Omit<DolmusStopRecord, 'id'>) => void;
-  onUpdateDolmusStop: (stop: DolmusStopRecord) => void;
-  onDeleteDolmusStop: (id: string) => void;
+  onAddDolmusStop: (stop: Omit<DolmusStopRecord, 'id'>) => Promise<boolean> | void;
+  onUpdateDolmusStop: (stop: DolmusStopRecord) => Promise<boolean> | void;
+  onDeleteDolmusStop: (id: string) => Promise<boolean> | void;
   onAddAdBanner: (ad: Omit<AdBannerItem, 'id'>) => void;
   onUpdateAdBanner?: (ad: AdBannerItem) => void;
   onDeleteAdBanner: (id: string) => void;
   socialMedia: SocialMediaConfig;
-  onUpdateSocialMedia: (next: SocialMediaConfig) => void;
+  onUpdateSocialMedia: (next: SocialMediaConfig) => Promise<boolean> | void;
   scheduledNotifications: ScheduledNotificationRecord[];
   onSendOrScheduleNotification: (payload: {
     title: string;
@@ -247,7 +247,7 @@ interface DashboardViewProps {
   onReplyAnnouncement: (annId: string, text: string) => void;
   onNotify?: (msg: string) => void;
   dailyNotificationConfig?: DailyNotificationConfig;
-  onUpdateDailyNotificationConfig?: (next: DailyNotificationConfig) => void;
+  onUpdateDailyNotificationConfig?: (next: DailyNotificationConfig) => Promise<boolean> | void;
   isFirebaseAdminVerified?: boolean;
   firebaseAdminEmail?: string | null;
   onVerifyFirebaseAdmin?: () => Promise<GoogleAuthAttemptResult | void> | void;
@@ -424,14 +424,23 @@ export function DashboardView({
 
   // YouTube Config Draft
   const [ytDraft, setYtDraft] = useState<YouTubeConfig>(youtubeConfig);
+  const ytDirtyRef = useRef(false);
+  const lastYtPropJsonRef = useRef(JSON.stringify(youtubeConfig));
   const [ytSavedFlash, setYtSavedFlash] = useState(false);
 
   useEffect(() => {
-    setYtDraft(youtubeConfig);
+    const incomingJson = JSON.stringify(youtubeConfig);
+    if (incomingJson === lastYtPropJsonRef.current) return;
+    lastYtPropJsonRef.current = incomingJson;
+    if (!ytDirtyRef.current) {
+      setYtDraft(youtubeConfig);
+    }
   }, [youtubeConfig]);
 
   // Social Media Config Draft
   const [socialDraft, setSocialDraft] = useState<SocialMediaConfig>(socialMedia);
+  const socialDirtyRef = useRef(false);
+  const lastSocialPropJsonRef = useRef(JSON.stringify(socialMedia));
   const [socialSavedFlash, setSocialSavedFlash] = useState(false);
   const [recentlyApprovedMember, setRecentlyApprovedMember] = useState<MemberRecord | null>(null);
 
@@ -453,9 +462,20 @@ export function DashboardView({
   const [dailyDraft, setDailyDraft] = useState<DailyNotificationConfig>(() =>
     normalizeDailyNotificationConfig(dailyNotificationConfig)
   );
+  const dailyDirtyRef = useRef(false);
+  const lastDailyPropJsonRef = useRef(
+    JSON.stringify(
+      dailyNotificationConfig ? normalizeDailyNotificationConfig(dailyNotificationConfig) : null
+    )
+  );
   useEffect(() => {
-    if (dailyNotificationConfig) {
-      setDailyDraft(normalizeDailyNotificationConfig(dailyNotificationConfig));
+    if (!dailyNotificationConfig) return;
+    const normalized = normalizeDailyNotificationConfig(dailyNotificationConfig);
+    const incomingJson = JSON.stringify(normalized);
+    if (incomingJson === lastDailyPropJsonRef.current) return;
+    lastDailyPropJsonRef.current = incomingJson;
+    if (!dailyDirtyRef.current) {
+      setDailyDraft(normalized);
     }
   }, [dailyNotificationConfig]);
   const [deviceNotifPerm, setDeviceNotifPerm] = useState<PhoneNotificationPermission>(() =>
@@ -463,7 +483,12 @@ export function DashboardView({
   );
 
   useEffect(() => {
-    setSocialDraft(socialMedia);
+    const incomingJson = JSON.stringify(socialMedia);
+    if (incomingJson === lastSocialPropJsonRef.current) return;
+    lastSocialPropJsonRef.current = incomingJson;
+    if (!socialDirtyRef.current) {
+      setSocialDraft(socialMedia);
+    }
   }, [socialMedia]);
 
   useEffect(() => {
@@ -515,12 +540,19 @@ export function DashboardView({
 
   // About CMS State
   const [aboutDraft, setAboutDraft] = useState<AboutConfig>(aboutConfig);
+  const aboutDirtyRef = useRef(false);
+  const lastAboutPropJsonRef = useRef(JSON.stringify(aboutConfig));
   const [newAboutSecTitle, setNewAboutSecTitle] = useState('');
   const [newAboutSecDesc, setNewAboutSecDesc] = useState('');
   const [aboutSavedFlash, setAboutSavedFlash] = useState(false);
 
   useEffect(() => {
-    setAboutDraft(aboutConfig);
+    const incomingJson = JSON.stringify(aboutConfig);
+    if (incomingJson === lastAboutPropJsonRef.current) return;
+    lastAboutPropJsonRef.current = incomingJson;
+    if (!aboutDirtyRef.current) {
+      setAboutDraft(aboutConfig);
+    }
   }, [aboutConfig]);
 
   // Board Members CMS State
@@ -531,10 +563,17 @@ export function DashboardView({
 
   // Bank Transfer Info Draft State
   const [bankDraft, setBankDraft] = useState<BankTransferConfig>(bankTransferInfo);
+  const bankDirtyRef = useRef(false);
+  const lastBankPropJsonRef = useRef(JSON.stringify(bankTransferInfo));
   const [bankSavedFlash, setBankSavedFlash] = useState(false);
 
   useEffect(() => {
-    setBankDraft(bankTransferInfo);
+    const incomingJson = JSON.stringify(bankTransferInfo);
+    if (incomingJson === lastBankPropJsonRef.current) return;
+    lastBankPropJsonRef.current = incomingJson;
+    if (!bankDirtyRef.current) {
+      setBankDraft(bankTransferInfo);
+    }
   }, [bankTransferInfo]);
 
   // Phone Directory CMS State
@@ -787,40 +826,55 @@ export function DashboardView({
     setNewBusArrTime('');
   };
 
-  const handleAddDolmusSubmit = (e: FormEvent) => {
+  const handleAddDolmusSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!newDolmusStopName.trim() || !newDolmusDriver.trim() || !newDolmusPhone.trim()) return;
-    onAddDolmusStop({
+    const ok = await onAddDolmusStop({
       stopName: newDolmusStopName.trim(),
       driverName: newDolmusDriver.trim(),
       phone: newDolmusPhone.trim(),
       routeNote: newDolmusNote.trim() || 'Akçatur Dolmuş Hattı',
     });
-    setNewDolmusStopName('');
-    setNewDolmusDriver('');
-    setNewDolmusPhone('');
+    if (ok !== false) {
+      setNewDolmusStopName('');
+      setNewDolmusDriver('');
+      setNewDolmusPhone('');
+    }
   };
 
-  const handleSaveYouTubeSettings = (e: FormEvent) => {
+  const handleSaveYouTubeSettings = async (e: FormEvent) => {
     e.preventDefault();
-    onUpdateYouTubeConfig({
+    const nextConfig: YouTubeConfig = {
       channelUrl: ytDraft.channelUrl.trim(),
       videoUrl: ytDraft.videoUrl.trim(),
       title: ytDraft.title.trim() || 'Şıhlı Köyü Resmi YouTube Kanalı',
       description: ytDraft.description.trim() || 'Köyümüzden güncel video ve yayınlar.',
-    });
-    setYtSavedFlash(true);
-    window.setTimeout(() => setYtSavedFlash(false), 2000);
+    };
+    const ok = await onUpdateYouTubeConfig(nextConfig);
+    if (ok !== false) {
+      ytDirtyRef.current = false;
+      lastYtPropJsonRef.current = JSON.stringify(nextConfig);
+      setYtDraft(nextConfig);
+      setYtSavedFlash(true);
+      window.setTimeout(() => setYtSavedFlash(false), 2000);
+    }
   };
 
-  const handleClearYouTubeLinks = () => {
+  const handleClearYouTubeLinks = async () => {
+    const prevDraft = ytDraft;
     const cleared: YouTubeConfig = {
       ...ytDraft,
       channelUrl: '',
       videoUrl: '',
     };
     setYtDraft(cleared);
-    onUpdateYouTubeConfig(cleared);
+    const ok = await onUpdateYouTubeConfig(cleared);
+    if (ok === false) {
+      setYtDraft(prevDraft);
+      return;
+    }
+    ytDirtyRef.current = false;
+    lastYtPropJsonRef.current = JSON.stringify(cleared);
     setYtSavedFlash(true);
     window.setTimeout(() => setYtSavedFlash(false), 2000);
   };
@@ -1033,6 +1087,7 @@ export function DashboardView({
       title: newAboutSecTitle.trim(),
       description: newAboutSecDesc.trim(),
     };
+    aboutDirtyRef.current = true;
     setAboutDraft((prev) => ({
       ...prev,
       sections: [...prev.sections, newBlock],
@@ -1041,9 +1096,9 @@ export function DashboardView({
     setNewAboutSecDesc('');
   };
 
-  const handleSaveAboutSubmit = (e: FormEvent) => {
+  const handleSaveAboutSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    onUpdateAboutConfig({
+    const nextAbout: AboutConfig = {
       ...aboutDraft,
       title: aboutDraft.title.trim() || 'Şıhlı Yardımlaşma ve Dayanışma Derneği',
       description: aboutDraft.description.trim(),
@@ -1053,9 +1108,15 @@ export function DashboardView({
       sections: aboutDraft.sections
         .map((s) => ({ ...s, title: s.title.trim(), description: s.description.trim() }))
         .filter((s) => s.title || s.description),
-    });
-    setAboutSavedFlash(true);
-    window.setTimeout(() => setAboutSavedFlash(false), 2000);
+    };
+    const ok = await onUpdateAboutConfig(nextAbout);
+    if (ok !== false) {
+      aboutDirtyRef.current = false;
+      lastAboutPropJsonRef.current = JSON.stringify(nextAbout);
+      setAboutDraft(nextAbout);
+      setAboutSavedFlash(true);
+      window.setTimeout(() => setAboutSavedFlash(false), 2000);
+    }
   };
 
   const resetPhoneForm = () => {
@@ -1127,20 +1188,26 @@ export function DashboardView({
     resetBoardForm();
   };
 
-  const handleSaveBankSubmit = (e: FormEvent) => {
+  const handleSaveBankSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!bankDraft.bankName.trim() || !bankDraft.accountHolder.trim() || !bankDraft.iban.trim()) {
       return;
     }
-    onUpdateBankTransferInfo({
+    const nextBank: BankTransferConfig = {
       bankName: bankDraft.bankName.trim(),
       branch: bankDraft.branch?.trim() || undefined,
       accountHolder: bankDraft.accountHolder.trim(),
       iban: bankDraft.iban.trim(),
       note: bankDraft.note?.trim() || undefined,
-    });
-    setBankSavedFlash(true);
-    window.setTimeout(() => setBankSavedFlash(false), 2000);
+    };
+    const ok = await onUpdateBankTransferInfo(nextBank);
+    if (ok !== false) {
+      bankDirtyRef.current = false;
+      lastBankPropJsonRef.current = JSON.stringify(nextBank);
+      setBankDraft(nextBank);
+      setBankSavedFlash(true);
+      window.setTimeout(() => setBankSavedFlash(false), 2000);
+    }
   };
 
   // Excel Sheet Builders
@@ -4203,7 +4270,10 @@ export function DashboardView({
                       type="text"
                       required
                       value={bankDraft.bankName}
-                      onChange={(e) => setBankDraft((prev) => ({ ...prev, bankName: e.target.value }))}
+                      onChange={(e) => {
+                        bankDirtyRef.current = true;
+                        setBankDraft((prev) => ({ ...prev, bankName: e.target.value }));
+                      }}
                       placeholder="Örn: Ziraat Bankası · Adana Şubesi"
                       className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
                     />
@@ -4215,7 +4285,10 @@ export function DashboardView({
                     <input
                       type="text"
                       value={bankDraft.branch || ''}
-                      onChange={(e) => setBankDraft((prev) => ({ ...prev, branch: e.target.value }))}
+                      onChange={(e) => {
+                        bankDirtyRef.current = true;
+                        setBankDraft((prev) => ({ ...prev, branch: e.target.value }));
+                      }}
                       placeholder="Örn: Seyhan Şubesi (124)"
                       className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
                     />
@@ -4228,7 +4301,10 @@ export function DashboardView({
                       type="text"
                       required
                       value={bankDraft.accountHolder}
-                      onChange={(e) => setBankDraft((prev) => ({ ...prev, accountHolder: e.target.value }))}
+                      onChange={(e) => {
+                        bankDirtyRef.current = true;
+                        setBankDraft((prev) => ({ ...prev, accountHolder: e.target.value }));
+                      }}
                       className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
                     />
                   </div>
@@ -4240,7 +4316,10 @@ export function DashboardView({
                       type="text"
                       required
                       value={bankDraft.iban}
-                      onChange={(e) => setBankDraft((prev) => ({ ...prev, iban: e.target.value }))}
+                      onChange={(e) => {
+                        bankDirtyRef.current = true;
+                        setBankDraft((prev) => ({ ...prev, iban: e.target.value }));
+                      }}
                       placeholder="TR00 0000 ..."
                       className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 font-mono text-xs text-[#202124] dark:text-[#F3F4F6]"
                     />
@@ -4251,7 +4330,10 @@ export function DashboardView({
                   <input
                     type="text"
                     value={bankDraft.note || ''}
-                    onChange={(e) => setBankDraft((prev) => ({ ...prev, note: e.target.value }))}
+                    onChange={(e) => {
+                      bankDirtyRef.current = true;
+                      setBankDraft((prev) => ({ ...prev, note: e.target.value }));
+                    }}
                     placeholder="Ödeme açıklaması notu (Opsiyonel — Örn: Açıklamaya Ad Soyad ve Telefon yazınız)"
                     className="flex-1 min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
                   />
@@ -5154,10 +5236,20 @@ export function DashboardView({
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  onUpdateDolmusStop(editDolmusDraft);
-                                  setEditingDolmusId(null);
-                                  setEditDolmusDraft(null);
+                                onClick={async () => {
+                                  const trimmed: DolmusStopRecord = {
+                                    ...editDolmusDraft,
+                                    stopName: editDolmusDraft.stopName.trim(),
+                                    driverName: editDolmusDraft.driverName.trim(),
+                                    phone: editDolmusDraft.phone.trim(),
+                                    routeNote: editDolmusDraft.routeNote.trim(),
+                                  };
+                                  if (!trimmed.stopName || !trimmed.phone) return;
+                                  const ok = await onUpdateDolmusStop(trimmed);
+                                  if (ok !== false) {
+                                    setEditingDolmusId(null);
+                                    setEditDolmusDraft(null);
+                                  }
                                 }}
                                 className="min-h-[36px] px-3 rounded-lg bg-[#25865B] text-white text-xs font-semibold cursor-pointer"
                               >
@@ -6535,7 +6627,10 @@ export function DashboardView({
                         type="text"
                         required
                         value={aboutDraft.title}
-                        onChange={(e) => setAboutDraft((prev) => ({ ...prev, title: e.target.value }))}
+                        onChange={(e) => {
+                          aboutDirtyRef.current = true;
+                          setAboutDraft((prev) => ({ ...prev, title: e.target.value }));
+                        }}
                         className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3.5 text-sm text-[#202124] dark:text-[#F3F4F6]"
                       />
                     </div>
@@ -6546,7 +6641,10 @@ export function DashboardView({
                       <input
                         type="text"
                         value={aboutDraft.foundedLabel}
-                        onChange={(e) => setAboutDraft((prev) => ({ ...prev, foundedLabel: e.target.value }))}
+                        onChange={(e) => {
+                          aboutDirtyRef.current = true;
+                          setAboutDraft((prev) => ({ ...prev, foundedLabel: e.target.value }));
+                        }}
                         className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3.5 text-sm text-[#202124] dark:text-[#F3F4F6]"
                       />
                     </div>
@@ -6560,7 +6658,10 @@ export function DashboardView({
                       rows={3}
                       required
                       value={aboutDraft.description}
-                      onChange={(e) => setAboutDraft((prev) => ({ ...prev, description: e.target.value }))}
+                      onChange={(e) => {
+                        aboutDirtyRef.current = true;
+                        setAboutDraft((prev) => ({ ...prev, description: e.target.value }));
+                      }}
                       className="w-full rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] p-3 text-xs text-[#202124] dark:text-[#F3F4F6] resize-y"
                     />
                   </div>
@@ -6573,7 +6674,10 @@ export function DashboardView({
                       <input
                         type="text"
                         value={aboutDraft.address}
-                        onChange={(e) => setAboutDraft((prev) => ({ ...prev, address: e.target.value }))}
+                        onChange={(e) => {
+                          aboutDirtyRef.current = true;
+                          setAboutDraft((prev) => ({ ...prev, address: e.target.value }));
+                        }}
                         className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3.5 text-sm text-[#202124] dark:text-[#F3F4F6]"
                       />
                     </div>
@@ -6584,7 +6688,10 @@ export function DashboardView({
                       <input
                         type="text"
                         value={aboutDraft.phone}
-                        onChange={(e) => setAboutDraft((prev) => ({ ...prev, phone: e.target.value }))}
+                        onChange={(e) => {
+                          aboutDirtyRef.current = true;
+                          setAboutDraft((prev) => ({ ...prev, phone: e.target.value }));
+                        }}
                         className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3.5 text-sm text-[#202124] dark:text-[#F3F4F6]"
                       />
                     </div>
@@ -6607,12 +6714,13 @@ export function DashboardView({
                           </span>
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              aboutDirtyRef.current = true;
                               setAboutDraft((prev) => ({
                                 ...prev,
                                 sections: prev.sections.filter((s) => s.id !== sec.id),
-                              }))
-                            }
+                              }));
+                            }}
                             className="min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold text-[#C9364B] hover:bg-[#C9364B]/10 inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -6622,28 +6730,30 @@ export function DashboardView({
                         <input
                           type="text"
                           value={sec.title}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            aboutDirtyRef.current = true;
                             setAboutDraft((prev) => ({
                               ...prev,
                               sections: prev.sections.map((s) =>
                                 s.id === sec.id ? { ...s, title: e.target.value } : s
                               ),
-                            }))
-                          }
+                            }));
+                          }}
                           placeholder="Bölüm başlığı..."
                           className="w-full min-h-[38px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3 text-sm font-semibold text-[#202124] dark:text-[#F3F4F6]"
                         />
                         <textarea
                           rows={2}
                           value={sec.description}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            aboutDirtyRef.current = true;
                             setAboutDraft((prev) => ({
                               ...prev,
                               sections: prev.sections.map((s) =>
                                 s.id === sec.id ? { ...s, description: e.target.value } : s
                               ),
-                            }))
-                          }
+                            }));
+                          }}
                           placeholder="Bölüm açıklaması..."
                           className="w-full rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] p-3 text-xs text-[#202124] dark:text-[#F3F4F6] resize-y"
                         />
@@ -6933,16 +7043,22 @@ export function DashboardView({
           {section === 'socialMedia' && (
             <div className="space-y-5 max-w-3xl">
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  onUpdateSocialMedia({
+                  const nextSocial: SocialMediaConfig = {
                     instagramUrl: socialDraft.instagramUrl.trim(),
                     twitterUrl: socialDraft.twitterUrl.trim(),
                     facebookUrl: socialDraft.facebookUrl.trim(),
                     whatsappPhone: (socialDraft.whatsappPhone || '').trim(),
-                  });
-                  setSocialSavedFlash(true);
-                  window.setTimeout(() => setSocialSavedFlash(false), 2500);
+                  };
+                  const ok = await onUpdateSocialMedia(nextSocial);
+                  if (ok !== false) {
+                    socialDirtyRef.current = false;
+                    lastSocialPropJsonRef.current = JSON.stringify(nextSocial);
+                    setSocialDraft(nextSocial);
+                    setSocialSavedFlash(true);
+                    window.setTimeout(() => setSocialSavedFlash(false), 2500);
+                  }
                 }}
                 className="bg-white dark:bg-[#191B20] rounded-3xl border border-[#ECECEF] dark:border-[#2A2D36] p-5 sm:p-6 space-y-4"
               >
@@ -6983,18 +7099,20 @@ export function DashboardView({
                       <input
                         type="url"
                         value={socialDraft.instagramUrl}
-                        onChange={(e) =>
-                          setSocialDraft((prev) => ({ ...prev, instagramUrl: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          socialDirtyRef.current = true;
+                          setSocialDraft((prev) => ({ ...prev, instagramUrl: e.target.value }));
+                        }}
                         placeholder="https://instagram.com/sihlidernegi"
                         className="flex-1 min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3.5 text-xs sm:text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
                       />
                       {socialDraft.instagramUrl && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setSocialDraft((prev) => ({ ...prev, instagramUrl: '' }))
-                          }
+                          onClick={() => {
+                            socialDirtyRef.current = true;
+                            setSocialDraft((prev) => ({ ...prev, instagramUrl: '' }));
+                          }}
                           aria-label="Instagram bağlantısını temizle"
                           className="min-h-[42px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#C9364B] hover:bg-[#C9364B]/10 cursor-pointer"
                         >
@@ -7024,18 +7142,20 @@ export function DashboardView({
                       <input
                         type="url"
                         value={socialDraft.twitterUrl}
-                        onChange={(e) =>
-                          setSocialDraft((prev) => ({ ...prev, twitterUrl: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          socialDirtyRef.current = true;
+                          setSocialDraft((prev) => ({ ...prev, twitterUrl: e.target.value }));
+                        }}
                         placeholder="https://x.com/sihlidernegi"
                         className="flex-1 min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3.5 text-xs sm:text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
                       />
                       {socialDraft.twitterUrl && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setSocialDraft((prev) => ({ ...prev, twitterUrl: '' }))
-                          }
+                          onClick={() => {
+                            socialDirtyRef.current = true;
+                            setSocialDraft((prev) => ({ ...prev, twitterUrl: '' }));
+                          }}
                           aria-label="Twitter bağlantısını temizle"
                           className="min-h-[42px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#C9364B] hover:bg-[#C9364B]/10 cursor-pointer"
                         >
@@ -7065,18 +7185,20 @@ export function DashboardView({
                       <input
                         type="url"
                         value={socialDraft.facebookUrl}
-                        onChange={(e) =>
-                          setSocialDraft((prev) => ({ ...prev, facebookUrl: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          socialDirtyRef.current = true;
+                          setSocialDraft((prev) => ({ ...prev, facebookUrl: e.target.value }));
+                        }}
                         placeholder="https://facebook.com/sihlidernegi"
                         className="flex-1 min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3.5 text-xs sm:text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
                       />
                       {socialDraft.facebookUrl && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setSocialDraft((prev) => ({ ...prev, facebookUrl: '' }))
-                          }
+                          onClick={() => {
+                            socialDirtyRef.current = true;
+                            setSocialDraft((prev) => ({ ...prev, facebookUrl: '' }));
+                          }}
                           aria-label="Facebook bağlantısını temizle"
                           className="min-h-[42px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#C9364B] hover:bg-[#C9364B]/10 cursor-pointer"
                         >
@@ -7109,18 +7231,20 @@ export function DashboardView({
                       <input
                         type="tel"
                         value={socialDraft.whatsappPhone || ''}
-                        onChange={(e) =>
-                          setSocialDraft((prev) => ({ ...prev, whatsappPhone: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          socialDirtyRef.current = true;
+                          setSocialDraft((prev) => ({ ...prev, whatsappPhone: e.target.value }));
+                        }}
                         placeholder="0532 555 12 34"
                         className="flex-1 min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-white dark:bg-[#191B20] px-3.5 text-xs sm:text-sm font-mono text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
                       />
                       {socialDraft.whatsappPhone && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setSocialDraft((prev) => ({ ...prev, whatsappPhone: '' }))
-                          }
+                          onClick={() => {
+                            socialDirtyRef.current = true;
+                            setSocialDraft((prev) => ({ ...prev, whatsappPhone: '' }));
+                          }}
                           aria-label="WhatsApp numarasını temizle"
                           className="min-h-[42px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#C9364B] hover:bg-[#C9364B]/10 cursor-pointer"
                         >
@@ -7192,7 +7316,10 @@ export function DashboardView({
                     <input
                       type="text"
                       value={ytDraft.channelUrl}
-                      onChange={(e) => setYtDraft({ ...ytDraft, channelUrl: e.target.value })}
+                      onChange={(e) => {
+                        ytDirtyRef.current = true;
+                        setYtDraft({ ...ytDraft, channelUrl: e.target.value });
+                      }}
                       placeholder="https://www.youtube.com/@kanaliniz"
                       className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
                     />
@@ -7205,17 +7332,29 @@ export function DashboardView({
                       <input
                         type="text"
                         value={ytDraft.videoUrl}
-                        onChange={(e) => setYtDraft({ ...ytDraft, videoUrl: e.target.value })}
+                        onChange={(e) => {
+                          ytDirtyRef.current = true;
+                          setYtDraft({ ...ytDraft, videoUrl: e.target.value });
+                        }}
                         placeholder="https://www.youtube.com/watch?v=..."
                         className="flex-1 min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
                       />
                       {ytDraft.videoUrl && (
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
+                            const prevDraft = ytDraft;
                             const next = { ...ytDraft, videoUrl: '' };
                             setYtDraft(next);
-                            onUpdateYouTubeConfig(next);
+                            const ok = await onUpdateYouTubeConfig(next);
+                            if (ok === false) {
+                              setYtDraft(prevDraft);
+                              return;
+                            }
+                            ytDirtyRef.current = false;
+                            lastYtPropJsonRef.current = JSON.stringify(next);
+                            setYtSavedFlash(true);
+                            window.setTimeout(() => setYtSavedFlash(false), 2000);
                           }}
                           title="Sadece video linkini kaldır"
                           className="min-h-[40px] px-2.5 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-xs font-semibold text-[#981F35] dark:text-[#E56B7F] hover:bg-[#F7F7F5] dark:hover:bg-[#111215] cursor-pointer"
@@ -7232,7 +7371,10 @@ export function DashboardView({
                     <input
                       type="text"
                       value={ytDraft.title}
-                      onChange={(e) => setYtDraft({ ...ytDraft, title: e.target.value })}
+                      onChange={(e) => {
+                        ytDirtyRef.current = true;
+                        setYtDraft({ ...ytDraft, title: e.target.value });
+                      }}
                       className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
                     />
                   </div>
@@ -7243,7 +7385,10 @@ export function DashboardView({
                     <input
                       type="text"
                       value={ytDraft.description}
-                      onChange={(e) => setYtDraft({ ...ytDraft, description: e.target.value })}
+                      onChange={(e) => {
+                        ytDirtyRef.current = true;
+                        setYtDraft({ ...ytDraft, description: e.target.value });
+                      }}
                       className="w-full min-h-[40px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-xs text-[#202124] dark:text-[#F3F4F6]"
                     />
                   </div>
@@ -7409,10 +7554,19 @@ export function DashboardView({
                         type="button"
                         role="switch"
                         aria-checked={dailyDraft.enabled}
-                        onClick={() => {
+                        onClick={async () => {
+                          const prevDaily = dailyDraft;
                           const updated = { ...dailyDraft, enabled: !dailyDraft.enabled };
                           setDailyDraft(updated);
-                          onUpdateDailyNotificationConfig?.(updated);
+                          const ok = await onUpdateDailyNotificationConfig?.(updated);
+                          if (ok === false) {
+                            setDailyDraft(prevDaily);
+                            return;
+                          }
+                          dailyDirtyRef.current = false;
+                          lastDailyPropJsonRef.current = JSON.stringify(
+                            normalizeDailyNotificationConfig(updated)
+                          );
                         }}
                         className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
                           dailyDraft.enabled
@@ -7444,6 +7598,7 @@ export function DashboardView({
                             ? dailyDraft.slot2Time
                             : dailyDraft.slot3Time;
                         const onTimeChange = (val: string) => {
+                          dailyDirtyRef.current = true;
                           setDailyDraft((prev) =>
                             idx === 0
                               ? { ...prev, slot1Time: val }
@@ -7500,7 +7655,15 @@ export function DashboardView({
                       </p>
                       <button
                         type="button"
-                        onClick={() => onUpdateDailyNotificationConfig?.(dailyDraft)}
+                        onClick={async () => {
+                          const ok = await onUpdateDailyNotificationConfig?.(dailyDraft);
+                          if (ok !== false) {
+                            dailyDirtyRef.current = false;
+                            lastDailyPropJsonRef.current = JSON.stringify(
+                              normalizeDailyNotificationConfig(dailyDraft)
+                            );
+                          }
+                        }}
                         className="min-h-[38px] px-4 rounded-xl bg-[#202124] dark:bg-[#981F35] hover:bg-black dark:hover:bg-[#681525] text-white text-xs font-semibold cursor-pointer"
                       >
                         Saatleri Kaydet

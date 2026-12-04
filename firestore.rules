@@ -32,7 +32,8 @@ service cloud.firestore {
         (
           (
             request.auth.token.email == 'serafettindogan001@gmail.com' ||
-            request.auth.token.email == 'serafettindoantoplanti@gmail.com'
+            request.auth.token.email == 'serafettindoantoplanti@gmail.com' ||
+            request.auth.token.email == 'gaunmt21@gmail.com'
           ) &&
           request.auth.token.email_verified == true
         ) ||

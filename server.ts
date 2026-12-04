@@ -3,7 +3,8 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { and, asc, desc, eq } from 'drizzle-orm';
-import { db } from './src/db/index.ts';
+import { db, isSqlConfigured } from './src/db/index.ts';
+import { memoryStore } from './src/db/memoryStore.ts';
 import {
   announcements,
   collectionItems,
@@ -206,6 +207,57 @@ async function ensureDailyNotificationsForToday(): Promise<void> {
   dailySyncPromise = (async () => {
     try {
       const today = getIstanbulDateParts();
+
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const cfgKey = memoryStore.collectionKey('appSettings', 'dailyNotificationConfig');
+        const existingItem = memoryStore.collectionItems.get(cfgKey);
+        let config: DailyNotificationConfig;
+        if (!existingItem) {
+          config = normalizeDailyNotificationConfig(null, today.dayNumber);
+          const now = new Date();
+          memoryStore.collectionItems.set(cfgKey, {
+            collection: 'appSettings',
+            docId: 'dailyNotificationConfig',
+            ownerAuthKey: null,
+            approvalStatus: null,
+            isPublic: true,
+            data: config as unknown as Record<string, unknown>,
+            createdAt: now,
+            updatedAt: now,
+          });
+        } else {
+          config = normalizeDailyNotificationConfig(
+            existingItem.data as Partial<DailyNotificationConfig>,
+            today.dayNumber
+          );
+        }
+        if (!config.enabled) return;
+        const lugatRows = Array.from(memoryStore.lugatEntries.values()).filter(
+          (l) => l.approvalStatus === 'approved'
+        );
+        const sortedWords = sortLugatEntries(lugatRows as Array<typeof lugatEntries.$inferSelect>);
+        const daySpecs = buildDailyNotificationsForDay(sortedWords, today.dayNumber, config);
+        for (const spec of daySpecs) {
+          if (today.minutesOfDay < spec.slotMinutes) continue;
+          if (!memoryStore.notifications.has(spec.id)) {
+            memoryStore.notifications.set(spec.id, {
+              id: spec.id,
+              title: spec.title,
+              detail: spec.detail,
+              timeLabel: `Bugün · ${spec.slotTime}`,
+              read: false,
+              targetTab: spec.targetTab,
+              recipientMemberId: null,
+              recipientPhone: null,
+              isBroadcast: true,
+              createdAt: new Date(),
+            });
+          }
+        }
+        return;
+      }
+
       const existingRows = await db
         .select()
         .from(collectionItems)
@@ -307,11 +359,19 @@ async function startServer() {
   });
 
   app.post('/api/auth/google-session', requireAuth, async (req: AuthRequest, res) => {
+    const isAdmin = Boolean(req.isAdminUser);
+    const token = signSessionToken({
+      memberId: req.user?.uid || 'google-user',
+      authKey: req.user?.uid || 'google-user',
+      phoneKey: (req.user?.email || 'google-user').toLowerCase(),
+      role: isAdmin ? 'admin' : 'member',
+    });
     res.json({
       ok: true,
+      token,
       uid: req.user?.uid,
       email: req.user?.email,
-      isAdmin: Boolean(req.isAdminUser),
+      isAdmin,
     });
   });
 
@@ -390,6 +450,74 @@ async function startServer() {
       }
 
       const phoneKey = computePhoneKey(phone);
+      const memberId = sanitizeId(body.id, 'mem');
+      const authKey = computeAuthKey(phone, password);
+      const passwordHash = computePasswordHash(phone, password);
+
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const existingMem = Array.from(memoryStore.members.values()).find(
+          (m) => m.phoneKey === phoneKey
+        );
+        if (existingMem) {
+          return res.status(409).json({
+            ok: false,
+            error:
+              'Bu telefon numarası zaten kayıtlı. "Üye Girişi" sekmesinden giriş yapabilirsiniz.',
+          });
+        }
+        const now = new Date();
+        const inserted = {
+          id: memberId,
+          userId: null,
+          fullName,
+          firstName: firstName || null,
+          lastName: lastName || null,
+          phone,
+          phoneKey,
+          authKey,
+          passwordHash,
+          neighborhood: villageAddress || 'Şıhlı',
+          villageAddress: villageAddress || null,
+          adanaAddress: adanaAddress || null,
+          role: 'Üye',
+          status: 'Onay Bekliyor',
+          joinedDate,
+          avatar,
+          readAnnouncementIds: [] as string[],
+          createdAt: now,
+          updatedAt: now,
+        };
+        memoryStore.members.set(memberId, inserted);
+        const token = signSessionToken({
+          memberId: inserted.id,
+          authKey: inserted.authKey,
+          phoneKey: inserted.phoneKey,
+          role: 'member',
+        });
+        const safeMember = serializeMemberSafe(inserted as typeof members.$inferSelect);
+        return res.json({
+          ok: true,
+          token,
+          member: safeMember,
+          session: {
+            role: 'member' as const,
+            fullName: safeMember.fullName,
+            firstName: safeMember.firstName,
+            lastName: safeMember.lastName,
+            phone: safeMember.phone,
+            neighborhood: safeMember.neighborhood,
+            villageAddress: safeMember.villageAddress,
+            adanaAddress: safeMember.adanaAddress,
+            status: safeMember.status,
+            avatar: safeMember.avatar,
+            memberId: safeMember.id,
+            authKey: safeMember.authKey,
+            phoneKey: safeMember.phoneKey,
+          },
+        });
+      }
+
       const existing = await db
         .select({ id: members.id })
         .from(members)
@@ -402,10 +530,6 @@ async function startServer() {
             'Bu telefon numarası zaten kayıtlı. "Üye Girişi" sekmesinden giriş yapabilirsiniz.',
         });
       }
-
-      const memberId = sanitizeId(body.id, 'mem');
-      const authKey = computeAuthKey(phone, password);
-      const passwordHash = computePasswordHash(phone, password);
 
       const [inserted] = await db
         .insert(members)
@@ -481,10 +605,18 @@ async function startServer() {
 
       const phoneKey = computePhoneKey(phone);
       const enteredHash = computePasswordHash(phone, password);
-      const [found] = await db
-        .select()
-        .from(members)
-        .where(eq(members.phoneKey, phoneKey));
+      let found: typeof members.$inferSelect | undefined;
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        found = Array.from(memoryStore.members.values()).find(
+          (m) => m.phoneKey === phoneKey
+        ) as typeof members.$inferSelect | undefined;
+      } else {
+        [found] = await db
+          .select()
+          .from(members)
+          .where(eq(members.phoneKey, phoneKey));
+      }
 
       if (!found) {
         return res.status(404).json({
@@ -546,6 +678,14 @@ async function startServer() {
     try {
       await ensureSeededDatabase();
       const memberId = sanitizeId(req.params.memberId, 'mem');
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const found = memoryStore.members.get(memberId);
+        if (!found) {
+          return res.status(404).json({ error: 'Üye bulunamadı.' });
+        }
+        return res.json({ memberId: found.id, status: found.status, role: found.role });
+      }
       const [found] = await db
         .select({ id: members.id, status: members.status, role: members.role })
         .from(members)
@@ -566,6 +706,68 @@ async function startServer() {
       await ensureSeededDatabase();
       await ensureDailyNotificationsForToday();
 
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const annRows = Array.from(memoryStore.announcements.values()).filter(
+          (a) => a.published && a.approvalStatus === 'approved'
+        );
+        const postRows = Array.from(memoryStore.posts.values()).filter(
+          (p) => p.approvalStatus === 'approved'
+        );
+        const prodRows = Array.from(memoryStore.products.values()).filter((p) => p.isPublic);
+        const lugatRows = Array.from(memoryStore.lugatEntries.values())
+          .filter((l) => l.approvalStatus === 'approved')
+          .sort((a, b) => a.sortOrder - b.sortOrder);
+        const notifRows = Array.from(memoryStore.notifications.values())
+          .filter((n) => n.isBroadcast)
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        const collRows = Array.from(memoryStore.collectionItems.values()).filter(
+          (c) => c.isPublic
+        );
+
+        const grouped: Record<string, Record<string, unknown>[]> = {};
+        const settings: Record<string, Record<string, unknown>> = {};
+        for (const item of collRows) {
+          if (item.collection === 'appSettings') {
+            settings[item.docId] = item.data;
+            continue;
+          }
+          if (
+            item.collection === 'galleryPhotos' &&
+            item.approvalStatus &&
+            item.approvalStatus !== 'approved'
+          ) {
+            continue;
+          }
+          if (
+            item.collection === 'promoSlides' &&
+            item.data &&
+            item.data.published === false
+          ) {
+            continue;
+          }
+          if (!grouped[item.collection]) grouped[item.collection] = [];
+          grouped[item.collection].push(item.data);
+        }
+
+        return res.json({
+          announcements: annRows.map((r) => serializeAnnouncement(r as typeof announcements.$inferSelect)),
+          posts: postRows.map((r) => serializePost(r as typeof posts.$inferSelect)),
+          products: prodRows.map((r) => serializeProduct(r as typeof products.$inferSelect)),
+          lugatEntries: sortLugatEntries(lugatRows as Array<typeof lugatEntries.$inferSelect>),
+          notifications: notifRows.map((r) => serializeNotification(r as typeof notifications.$inferSelect)),
+          promoSlides: grouped.promoSlides || [],
+          adBanners: grouped.adBanners || [],
+          busSchedules: grouped.busSchedules || [],
+          dolmusStops: grouped.dolmusStops || [],
+          boardMembers: grouped.boardMembers || [],
+          importantPhones: grouped.importantPhones || [],
+          cultureStories: grouped.cultureStories || [],
+          galleryPhotos: grouped.galleryPhotos || [],
+          settings,
+        });
+      }
+
       const [
         annRows,
         postRows,
@@ -582,9 +784,10 @@ async function startServer() {
               eq(announcements.published, true),
               eq(announcements.approvalStatus, 'approved')
             )
-          ),
-        db.select().from(posts).where(eq(posts.approvalStatus, 'approved')),
-        db.select().from(products).where(eq(products.isPublic, true)),
+          )
+          .orderBy(desc(announcements.createdTimestamp)),
+        db.select().from(posts).where(eq(posts.approvalStatus, 'approved')).orderBy(desc(posts.createdAt)),
+        db.select().from(products).where(eq(products.isPublic, true)).orderBy(asc(products.id)),
         db
           .select()
           .from(lugatEntries)
@@ -595,7 +798,11 @@ async function startServer() {
           .from(notifications)
           .where(eq(notifications.isBroadcast, true))
           .orderBy(desc(notifications.createdAt)),
-        db.select().from(collectionItems).where(eq(collectionItems.isPublic, true)),
+        db
+          .select()
+          .from(collectionItems)
+          .where(eq(collectionItems.isPublic, true))
+          .orderBy(asc(collectionItems.id)),
       ]);
 
       const grouped: Record<string, Record<string, unknown>[]> = {};
@@ -657,6 +864,43 @@ async function startServer() {
         return res.json({ member: null, orders: [], notifications: [] });
       }
 
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const memberRow = memoryStore.members.get(memberId);
+        const ownOrders = Array.from(memoryStore.orders.values()).filter(
+          (o) => o.ownerAuthKey === authKey
+        );
+        const allNotifs = Array.from(memoryStore.notifications.values()).sort(
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
+        );
+        const memberDigits = (memberRow?.phone || '').replace(/\D/g, '');
+        const visibleNotifs = allNotifs.filter((n) => {
+          if (n.targetTab === 'dashboard' && !req.isAdminUser) return false;
+          if (n.isBroadcast) return true;
+          if (n.recipientMemberId && n.recipientMemberId === memberId) return true;
+          const nDigits = (n.recipientPhone || '').replace(/\D/g, '');
+          if (nDigits && memberDigits && nDigits === memberDigits) return true;
+          return false;
+        });
+        const ownCollections: Record<string, Record<string, unknown>[]> = {};
+        for (const row of memoryStore.collectionItems.values()) {
+          if (row.ownerAuthKey === authKey) {
+            if (!ownCollections[row.collection]) ownCollections[row.collection] = [];
+            ownCollections[row.collection].push(row.data);
+          }
+        }
+        return res.json({
+          member: memberRow
+            ? serializeMemberSafe(memberRow as typeof members.$inferSelect)
+            : null,
+          orders: ownOrders.map((o) => serializeOrder(o as typeof orders.$inferSelect)),
+          notifications: visibleNotifs.map((n) =>
+            serializeNotification(n as typeof notifications.$inferSelect)
+          ),
+          ownCollections,
+        });
+      }
+
       const [memberRow] = await db
         .select()
         .from(members)
@@ -712,6 +956,15 @@ async function startServer() {
       const readIds = Array.isArray(req.body?.readIds)
         ? req.body.readIds.map(String).slice(0, 500)
         : [];
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const mem = memoryStore.members.get(memberId);
+        if (mem) {
+          mem.readAnnouncementIds = readIds;
+          mem.updatedAt = new Date();
+        }
+        return res.json({ ok: true });
+      }
       await db
         .update(members)
         .set({ readAnnouncementIds: readIds, updatedAt: new Date() })
@@ -746,6 +999,27 @@ async function startServer() {
         updates.avatar = body.avatar;
       }
 
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const mem = memoryStore.members.get(memberId);
+        if (mem) {
+          if (updates.fullName) mem.fullName = updates.fullName;
+          if (updates.phone) {
+            mem.phone = updates.phone;
+            mem.phoneKey = updates.phoneKey!;
+          }
+          if (updates.neighborhood !== undefined) mem.neighborhood = updates.neighborhood;
+          if (updates.villageAddress !== undefined) mem.villageAddress = updates.villageAddress;
+          if (updates.adanaAddress !== undefined) mem.adanaAddress = updates.adanaAddress;
+          if (updates.avatar !== undefined) mem.avatar = updates.avatar;
+          mem.updatedAt = new Date();
+        }
+        return res.json({
+          ok: true,
+          member: mem ? serializeMemberSafe(mem as typeof members.$inferSelect) : null,
+        });
+      }
+
       const [updated] = await db
         .update(members)
         .set(updates)
@@ -767,6 +1041,32 @@ async function startServer() {
       const newPass = typeof req.body?.newPass === 'string' ? req.body.newPass.trim() : '';
       if (newPass.length < 4) {
         return res.status(400).json({ ok: false, message: 'Yeni şifre en az 4 karakter olmalıdır.' });
+      }
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const found = memoryStore.members.get(memberId);
+        if (!found) {
+          return res.status(404).json({ ok: false, message: 'Üye kaydı bulunamadı.' });
+        }
+        const currentHash = computePasswordHash(found.phone, currentPass);
+        if (found.passwordHash !== currentHash) {
+          return res.status(401).json({
+            ok: false,
+            message: 'Mevcut şifreniz hatalı. Lütfen kontrol edin.',
+          });
+        }
+        const nextPasswordHash = computePasswordHash(found.phone, newPass);
+        const nextAuthKey = computeAuthKey(found.phone, newPass);
+        found.passwordHash = nextPasswordHash;
+        found.authKey = nextAuthKey;
+        found.updatedAt = new Date();
+        const token = signSessionToken({
+          memberId: found.id,
+          authKey: nextAuthKey,
+          phoneKey: found.phoneKey,
+          role: found.role === 'Yönetici' ? 'admin' : 'member',
+        });
+        return res.json({ ok: true, token, authKey: nextAuthKey, message: 'Şifreniz başarıyla güncellendi.' });
       }
       const [found] = await db.select().from(members).where(eq(members.id, memberId));
       if (!found) {
@@ -803,7 +1103,11 @@ async function startServer() {
     try {
       const memberId = req.memberAuth?.memberId;
       if (memberId && memberId !== 'mem-1') {
-        await db.delete(members).where(eq(members.id, memberId));
+        if (!isSqlConfigured) {
+          memoryStore.members.delete(memberId);
+        } else {
+          await db.delete(members).where(eq(members.id, memberId));
+        }
       }
       return res.json({ ok: true });
     } catch (error) {
@@ -817,6 +1121,33 @@ async function startServer() {
     try {
       const body = req.body || {};
       const orderId = sanitizeId(body.id, 'ORD');
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const existing = memoryStore.orders.get(orderId);
+        const saved = existing
+          ? {
+              ...existing,
+              status: String(body.status || 'Onaylandı & Hazırlanıyor'),
+              paymentVerified: Boolean(body.paymentVerified),
+            }
+          : {
+              id: orderId,
+              customerName: String(body.customerName || 'Üye'),
+              customerPhone: body.customerPhone ? String(body.customerPhone) : null,
+              ownerAuthKey: req.memberAuth?.authKey || null,
+              itemsSummary: String(body.itemsSummary || ''),
+              totalAmount: Number(body.totalAmount) || 0,
+              paymentMethod: String(body.paymentMethod || 'Elden Nakit Ödeme'),
+              paymentVerified: Boolean(body.paymentVerified),
+              transferReference: body.transferReference ? String(body.transferReference) : null,
+              deliveryLocation: String(body.deliveryLocation || ''),
+              status: String(body.status || 'Onaylandı & Hazırlanıyor'),
+              dateLabel: String(body.date || new Date().toLocaleDateString('tr-TR')),
+              createdAt: new Date(),
+            };
+        memoryStore.orders.set(orderId, saved);
+        return res.json({ ok: true, order: serializeOrder(saved as typeof orders.$inferSelect) });
+      }
       const [saved] = await db
         .insert(orders)
         .values({
@@ -853,6 +1184,24 @@ async function startServer() {
       const body = req.body || {};
       const id = sanitizeId(body.id, 'post');
       const approvalStatus = req.isAdminUser ? 'approved' : 'pending';
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const saved = {
+          id,
+          authorName: String(body.authorName || 'Üye'),
+          authorLocation: String(body.authorLocation || 'Şıhlı'),
+          authorAvatar: body.authorAvatar ? String(body.authorAvatar) : null,
+          content: String(body.content || ''),
+          image: body.image ? String(body.image) : null,
+          createdAtLabel: String(body.createdAt || 'Şimdi'),
+          likes: 0,
+          comments: [],
+          approvalStatus,
+          createdAt: new Date(),
+        };
+        memoryStore.posts.set(id, saved);
+        return res.json({ ok: true, post: serializePost(saved as typeof posts.$inferSelect) });
+      }
       const [saved] = await db
         .insert(posts)
         .values({
@@ -879,6 +1228,12 @@ async function startServer() {
     try {
       const postId = sanitizeId(req.params.id, 'post');
       const likes = Math.max(0, Number(req.body?.likes) || 0);
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const post = memoryStore.posts.get(postId);
+        if (post) post.likes = likes;
+        return res.json({ ok: true });
+      }
       await db.update(posts).set({ likes }).where(eq(posts.id, postId));
       return res.json({ ok: true });
     } catch (error) {
@@ -891,6 +1246,12 @@ async function startServer() {
     try {
       const postId = sanitizeId(req.params.id, 'post');
       const comments = Array.isArray(req.body?.comments) ? req.body.comments : [];
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const post = memoryStore.posts.get(postId);
+        if (post) post.comments = comments;
+        return res.json({ ok: true });
+      }
       await db.update(posts).set({ comments }).where(eq(posts.id, postId));
       return res.json({ ok: true });
     } catch (error) {
@@ -906,6 +1267,31 @@ async function startServer() {
       const isAdmin = Boolean(req.isAdminUser);
       const approvalStatus = isAdmin && body.approvalStatus === 'approved' ? 'approved' : 'pending';
       const published = isAdmin ? Boolean(body.published) : false;
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const saved = {
+          id,
+          category: String(body.category || 'dugun'),
+          title: String(body.title || ''),
+          summary: String(body.summary || ''),
+          description: String(body.description || ''),
+          dateLabel: String(body.dateLabel || ''),
+          timeLabel: body.timeLabel ? String(body.timeLabel) : null,
+          location: String(body.location || ''),
+          approvalStatus,
+          published,
+          submittedBy: body.submittedBy ? String(body.submittedBy) : null,
+          createdAtLabel: String(body.createdAt || 'Şimdi'),
+          createdTimestamp: Number(body.createdTimestamp) || Date.now(),
+          data: { ...body, id, approvalStatus, published },
+          updatedAt: new Date(),
+        };
+        memoryStore.announcements.set(id, saved);
+        return res.json({
+          ok: true,
+          announcement: serializeAnnouncement(saved as typeof announcements.$inferSelect),
+        });
+      }
       const [saved] = await db
         .insert(announcements)
         .values({
@@ -936,6 +1322,14 @@ async function startServer() {
     try {
       const annId = sanitizeId(req.params.id, 'ann');
       const replies = Array.isArray(req.body?.replies) ? req.body.replies : [];
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const existing = memoryStore.announcements.get(annId);
+        if (!existing) return res.status(404).json({ error: 'Kayıt bulunamadı.' });
+        existing.data = { ...(existing.data || {}), replies };
+        existing.updatedAt = new Date();
+        return res.json({ ok: true });
+      }
       const [existing] = await db
         .select()
         .from(announcements)
@@ -957,6 +1351,21 @@ async function startServer() {
       const body = req.body || {};
       const id = sanitizeId(body.id, 'lug');
       const approvalStatus = req.isAdminUser ? String(body.approvalStatus || 'approved') : 'pending';
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const existing = memoryStore.lugatEntries.get(id);
+        memoryStore.lugatEntries.set(id, {
+          id,
+          sortOrder: existing?.sortOrder ?? 1000,
+          word: String(body.word || ''),
+          meaning: String(body.meaning || ''),
+          example: String(body.example || ''),
+          contributor: body.contributor ? String(body.contributor) : 'Üye',
+          approvalStatus,
+          createdAt: existing?.createdAt ?? new Date(),
+        });
+        return res.json({ ok: true });
+      }
       await db
         .insert(lugatEntries)
         .values({
@@ -990,6 +1399,23 @@ async function startServer() {
       const body = req.body || {};
       const docId = sanitizeId(body.id, 'gal');
       const approvalStatus = req.isAdminUser ? 'approved' : 'pending';
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const key = memoryStore.collectionKey('galleryPhotos', docId);
+        const existing = memoryStore.collectionItems.get(key);
+        const now = new Date();
+        memoryStore.collectionItems.set(key, {
+          collection: 'galleryPhotos',
+          docId,
+          ownerAuthKey: existing?.ownerAuthKey ?? req.memberAuth?.authKey ?? null,
+          approvalStatus,
+          isPublic: approvalStatus === 'approved',
+          data: { ...body, id: docId, approvalStatus },
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        });
+        return res.json({ ok: true });
+      }
       await db
         .insert(collectionItems)
         .values({
@@ -1024,6 +1450,23 @@ async function startServer() {
       }
       const body = req.body || {};
       const docId = sanitizeId(body.id, col);
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const key = memoryStore.collectionKey(col, docId);
+        const existing = memoryStore.collectionItems.get(key);
+        const now = new Date();
+        memoryStore.collectionItems.set(key, {
+          collection: col,
+          docId,
+          ownerAuthKey: existing?.ownerAuthKey ?? req.memberAuth?.authKey ?? null,
+          approvalStatus: existing?.approvalStatus ?? null,
+          isPublic: false,
+          data: { ...body, id: docId },
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        });
+        return res.json({ ok: true });
+      }
       await db
         .insert(collectionItems)
         .values({
@@ -1052,6 +1495,72 @@ async function startServer() {
     try {
       await ensureSeededDatabase();
       await ensureDailyNotificationsForToday();
+
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const memberRows = Array.from(memoryStore.members.values()).sort(
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
+        );
+        const annRows = Array.from(memoryStore.announcements.values());
+        const postRows = Array.from(memoryStore.posts.values()).sort(
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
+        );
+        const prodRows = Array.from(memoryStore.products.values());
+        const orderRows = Array.from(memoryStore.orders.values()).sort(
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
+        );
+        const lugatRows = Array.from(memoryStore.lugatEntries.values()).sort(
+          (a, b) => a.sortOrder - b.sortOrder
+        );
+        const notifRows = Array.from(memoryStore.notifications.values()).sort(
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
+        );
+        const collRows = Array.from(memoryStore.collectionItems.values());
+
+        const grouped: Record<string, Record<string, unknown>[]> = {};
+        const settings: Record<string, Record<string, unknown>> = {};
+        for (const item of collRows) {
+          if (item.collection === 'appSettings') {
+            if (item.docId !== 'seedState') {
+              settings[item.docId] = item.data;
+            }
+            continue;
+          }
+          if (!grouped[item.collection]) grouped[item.collection] = [];
+          grouped[item.collection].push(item.data);
+        }
+
+        return res.json({
+          members: memberRows.map((m) => serializeMemberSafe(m as typeof members.$inferSelect)),
+          announcements: annRows.map((a) =>
+            serializeAnnouncement(a as typeof announcements.$inferSelect)
+          ),
+          posts: postRows.map((p) => serializePost(p as typeof posts.$inferSelect)),
+          products: prodRows.map((p) => serializeProduct(p as typeof products.$inferSelect)),
+          orders: orderRows.map((o) => serializeOrder(o as typeof orders.$inferSelect)),
+          lugatEntries: sortLugatEntries(lugatRows as Array<typeof lugatEntries.$inferSelect>),
+          notifications: notifRows.map((n) =>
+            serializeNotification(n as typeof notifications.$inferSelect)
+          ),
+          promoSlides: grouped.promoSlides || [],
+          adBanners: grouped.adBanners || [],
+          busSchedules: grouped.busSchedules || [],
+          dolmusStops: grouped.dolmusStops || [],
+          boardMembers: grouped.boardMembers || [],
+          importantPhones: grouped.importantPhones || [],
+          cultureStories: grouped.cultureStories || [],
+          galleryPhotos: grouped.galleryPhotos || [],
+          eventApplications: grouped.eventApplications || [],
+          jobApplications: grouped.jobApplications || [],
+          contactMessages: grouped.contactMessages || [],
+          aidRequests: grouped.aidRequests || [],
+          volunteers: grouped.volunteers || [],
+          reports: grouped.reports || [],
+          scheduledNotifications: grouped.scheduledNotifications || [],
+          settings,
+        });
+      }
+
       const [
         memberRows,
         annRows,
@@ -1063,13 +1572,13 @@ async function startServer() {
         collRows,
       ] = await Promise.all([
         db.select().from(members).orderBy(desc(members.createdAt)),
-        db.select().from(announcements),
+        db.select().from(announcements).orderBy(desc(announcements.createdTimestamp)),
         db.select().from(posts).orderBy(desc(posts.createdAt)),
-        db.select().from(products),
+        db.select().from(products).orderBy(asc(products.id)),
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(lugatEntries).orderBy(asc(lugatEntries.sortOrder)),
         db.select().from(notifications).orderBy(desc(notifications.createdAt)),
-        db.select().from(collectionItems),
+        db.select().from(collectionItems).orderBy(asc(collectionItems.id)),
       ]);
 
       const grouped: Record<string, Record<string, unknown>[]> = {};
@@ -1121,6 +1630,15 @@ async function startServer() {
     try {
       const id = sanitizeId(req.params.id, 'mem');
       const status = String(req.body?.status || 'Onay Bekliyor');
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const mem = memoryStore.members.get(id);
+        if (mem) {
+          mem.status = status;
+          mem.updatedAt = new Date();
+        }
+        return res.json({ ok: true });
+      }
       await db
         .update(members)
         .set({ status, updatedAt: new Date() })
@@ -1136,6 +1654,27 @@ async function startServer() {
     try {
       const id = sanitizeId(req.params.id, 'ann');
       const body = req.body || {};
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        memoryStore.announcements.set(id, {
+          id,
+          category: String(body.category || 'etkinlik'),
+          title: String(body.title || ''),
+          summary: String(body.summary || ''),
+          description: String(body.description || ''),
+          dateLabel: String(body.dateLabel || ''),
+          timeLabel: body.timeLabel ? String(body.timeLabel) : null,
+          location: String(body.location || ''),
+          approvalStatus: String(body.approvalStatus || 'approved'),
+          published: Boolean(body.published),
+          submittedBy: body.submittedBy ? String(body.submittedBy) : null,
+          createdAtLabel: String(body.createdAt || 'Şimdi'),
+          createdTimestamp: Number(body.createdTimestamp) || Date.now(),
+          data: { ...body, id },
+          updatedAt: new Date(),
+        });
+        return res.json({ ok: true });
+      }
       await db
         .insert(announcements)
         .values({
@@ -1182,7 +1721,12 @@ async function startServer() {
 
   app.delete('/api/admin/announcements/:id', requireAdmin, async (req, res) => {
     try {
-      await db.delete(announcements).where(eq(announcements.id, sanitizeId(req.params.id, 'ann')));
+      const id = sanitizeId(req.params.id, 'ann');
+      if (!isSqlConfigured) {
+        memoryStore.announcements.delete(id);
+        return res.json({ ok: true });
+      }
+      await db.delete(announcements).where(eq(announcements.id, id));
       return res.json({ ok: true });
     } catch (error) {
       console.error('Delete announcement failed:', error);
@@ -1194,6 +1738,24 @@ async function startServer() {
     try {
       const id = sanitizeId(req.params.id, 'post');
       const body = req.body || {};
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const existing = memoryStore.posts.get(id);
+        memoryStore.posts.set(id, {
+          id,
+          authorName: existing?.authorName ?? String(body.authorName || 'Üye'),
+          authorLocation: existing?.authorLocation ?? String(body.authorLocation || 'Şıhlı'),
+          authorAvatar: existing?.authorAvatar ?? (body.authorAvatar ? String(body.authorAvatar) : null),
+          content: String(body.content || ''),
+          image: existing?.image ?? (body.image ? String(body.image) : null),
+          createdAtLabel: existing?.createdAtLabel ?? String(body.createdAt || 'Şimdi'),
+          likes: Number(body.likes) || 0,
+          comments: Array.isArray(body.comments) ? body.comments : [],
+          approvalStatus: String(body.approvalStatus || 'approved'),
+          createdAt: existing?.createdAt ?? new Date(),
+        });
+        return res.json({ ok: true });
+      }
       await db
         .insert(posts)
         .values({
@@ -1226,7 +1788,12 @@ async function startServer() {
 
   app.delete('/api/admin/posts/:id', requireAdmin, async (req, res) => {
     try {
-      await db.delete(posts).where(eq(posts.id, sanitizeId(req.params.id, 'post')));
+      const id = sanitizeId(req.params.id, 'post');
+      if (!isSqlConfigured) {
+        memoryStore.posts.delete(id);
+        return res.json({ ok: true });
+      }
+      await db.delete(posts).where(eq(posts.id, id));
       return res.json({ ok: true });
     } catch (error) {
       console.error('Delete post failed:', error);
@@ -1238,6 +1805,24 @@ async function startServer() {
     try {
       const id = sanitizeId(req.params.id, 'prod');
       const body = req.body || {};
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const existing = memoryStore.products.get(id);
+        memoryStore.products.set(id, {
+          id,
+          name: String(body.name || ''),
+          category: String(body.category || ''),
+          price: Number(body.price) || 0,
+          description: String(body.description || ''),
+          image: body.image ? String(body.image) : null,
+          accentTone: String(body.accentTone || 'bg-[#F0EFEA]'),
+          inStock: body.inStock !== false,
+          sizes: Array.isArray(body.sizes) ? body.sizes.map(String) : null,
+          isPublic: true,
+          createdAt: existing?.createdAt ?? new Date(),
+        });
+        return res.json({ ok: true });
+      }
       await db
         .insert(products)
         .values({
@@ -1275,7 +1860,12 @@ async function startServer() {
 
   app.delete('/api/admin/products/:id', requireAdmin, async (req, res) => {
     try {
-      await db.delete(products).where(eq(products.id, sanitizeId(req.params.id, 'prod')));
+      const id = sanitizeId(req.params.id, 'prod');
+      if (!isSqlConfigured) {
+        memoryStore.products.delete(id);
+        return res.json({ ok: true });
+      }
+      await db.delete(products).where(eq(products.id, id));
       return res.json({ ok: true });
     } catch (error) {
       console.error('Delete product failed:', error);
@@ -1287,6 +1877,15 @@ async function startServer() {
     try {
       const id = sanitizeId(req.params.id, 'ORD');
       const body = req.body || {};
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const ord = memoryStore.orders.get(id);
+        if (ord) {
+          ord.paymentVerified = Boolean(body.paymentVerified);
+          ord.status = String(body.status || 'Onaylandı & Hazırlanıyor');
+        }
+        return res.json({ ok: true });
+      }
       await db
         .update(orders)
         .set({
@@ -1305,6 +1904,21 @@ async function startServer() {
     try {
       const id = sanitizeId(req.params.id, 'lug');
       const body = req.body || {};
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const existing = memoryStore.lugatEntries.get(id);
+        memoryStore.lugatEntries.set(id, {
+          id,
+          sortOrder: existing?.sortOrder ?? 1000,
+          word: String(body.word || ''),
+          meaning: String(body.meaning || ''),
+          example: String(body.example || ''),
+          contributor: body.contributor ? String(body.contributor) : 'Yönetici',
+          approvalStatus: String(body.approvalStatus || 'approved'),
+          createdAt: existing?.createdAt ?? new Date(),
+        });
+        return res.json({ ok: true });
+      }
       await db
         .insert(lugatEntries)
         .values({
@@ -1335,7 +1949,12 @@ async function startServer() {
 
   app.delete('/api/admin/lugat/:id', requireAdmin, async (req, res) => {
     try {
-      await db.delete(lugatEntries).where(eq(lugatEntries.id, sanitizeId(req.params.id, 'lug')));
+      const id = sanitizeId(req.params.id, 'lug');
+      if (!isSqlConfigured) {
+        memoryStore.lugatEntries.delete(id);
+        return res.json({ ok: true });
+      }
+      await db.delete(lugatEntries).where(eq(lugatEntries.id, id));
       return res.json({ ok: true });
     } catch (error) {
       console.error('Delete lugat entry failed:', error);
@@ -1347,6 +1966,24 @@ async function startServer() {
     try {
       const body = req.body || {};
       const id = sanitizeId(body.id, 'not');
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        if (!memoryStore.notifications.has(id)) {
+          memoryStore.notifications.set(id, {
+            id,
+            title: String(body.title || ''),
+            detail: String(body.detail || ''),
+            timeLabel: String(body.timeLabel || 'Şimdi'),
+            read: Boolean(body.read),
+            targetTab: String(body.targetTab || 'home'),
+            recipientMemberId: body.recipientMemberId ? String(body.recipientMemberId) : null,
+            recipientPhone: body.recipientPhone ? String(body.recipientPhone) : null,
+            isBroadcast: Boolean(body.isBroadcast),
+            createdAt: new Date(),
+          });
+        }
+        return res.json({ ok: true });
+      }
       await db
         .insert(notifications)
         .values({
@@ -1380,6 +2017,24 @@ async function startServer() {
       const approvalStatus =
         typeof body.approvalStatus === 'string' ? body.approvalStatus : null;
 
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const key = memoryStore.collectionKey(col, docId);
+        const existing = memoryStore.collectionItems.get(key);
+        const now = new Date();
+        memoryStore.collectionItems.set(key, {
+          collection: col,
+          docId,
+          ownerAuthKey: existing?.ownerAuthKey ?? null,
+          approvalStatus,
+          isPublic,
+          data: { ...body, id: docId },
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        });
+        return res.json({ ok: true });
+      }
+
       await db
         .insert(collectionItems)
         .values({
@@ -1412,6 +2067,10 @@ async function startServer() {
         return res.status(400).json({ error: 'Geçersiz koleksiyon.' });
       }
       const docId = sanitizeId(req.params.docId, col);
+      if (!isSqlConfigured) {
+        memoryStore.collectionItems.delete(memoryStore.collectionKey(col, docId));
+        return res.json({ ok: true });
+      }
       await db
         .delete(collectionItems)
         .where(and(eq(collectionItems.collection, col), eq(collectionItems.docId, docId)));
@@ -1426,6 +2085,26 @@ async function startServer() {
     try {
       const settingId = sanitizeId(req.params.settingId, 'setting');
       const body = req.body || {};
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        const key = memoryStore.collectionKey('appSettings', settingId);
+        const existing = memoryStore.collectionItems.get(key);
+        const now = new Date();
+        memoryStore.collectionItems.set(key, {
+          collection: 'appSettings',
+          docId: settingId,
+          ownerAuthKey: null,
+          approvalStatus: null,
+          isPublic: true,
+          data: body,
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        });
+        if (settingId === 'dailyNotificationConfig') {
+          await ensureDailyNotificationsForToday();
+        }
+        return res.json({ ok: true });
+      }
       await db
         .insert(collectionItems)
         .values({

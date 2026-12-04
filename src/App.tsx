@@ -98,8 +98,10 @@ import { AnnouncementDetailModal } from './components/announcements/Announcement
 import { CreateSheetModal, type SheetMode } from './components/modals/CreateSheetModal';
 import { CartModal, NotificationsModal } from './components/modals/CartAndNotificationsModal';
 import { GlobalSearchModal } from './components/modals/GlobalSearchModal';
+import { Capacitor } from '@capacitor/core';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth, FIREBASE_PROJECT_INFO, sanitizeFirestoreId } from './firebase';
+import { getActiveAuthToken } from './services/sihliApi';
 import {
   checkIsFirebaseAdmin,
   clearBackendSessionToken,
@@ -113,6 +115,7 @@ import {
   seedInitialFirestoreData,
   signInAdminWithGoogle,
   type GoogleAuthAttemptResult,
+  type RemoteSaveResult,
   subscribePublicCollections,
   syncMemberProfileSelf,
   syncMemberReadAnnouncements,
@@ -126,6 +129,22 @@ import {
 import { SponsorDetailModal } from './components/modals/SponsorDetailModal';
 import { WelcomeSplashView } from './components/views/WelcomeSplashView';
 import { PendingApprovalView } from './components/views/PendingApprovalView';
+
+function dedupeState<T>(prev: T, next: T): T {
+  try {
+    return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+  } catch {
+    return next;
+  }
+}
+
+function syncLocalStorageSetting(key: string, value: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export default function App() {
   const [session, setSession] = useState<UserSession | null>(() => {
@@ -675,9 +694,41 @@ export default function App() {
     setToastMessage(msg);
   }, []);
 
+  const reportSaveFailure = useCallback(
+    (res: RemoteSaveResult, fallbackMessage = 'Değişiklik veritabanına kaydedilemedi. Lütfen tekrar deneyin.') => {
+      if (res.status === 401 || res.status === 403) {
+        showToast(
+          'Oturum süreniz dolmuş veya yönetici yetkisi doğrulanamadı. Lütfen çıkış yapıp tekrar giriş yapın.'
+        );
+        return;
+      }
+      showToast(res.error || fallbackMessage);
+    },
+    [showToast]
+  );
+
+  const startupSessionCheckedRef = useRef(false);
+  useEffect(() => {
+    if (startupSessionCheckedRef.current) return;
+    startupSessionCheckedRef.current = true;
+    if (!session || Capacitor.isNativePlatform()) return;
+
+    let cancelled = false;
+    void (async () => {
+      const token = await getActiveAuthToken();
+      if (cancelled || token) return;
+      clearBackendSessionToken();
+      setSession(null);
+      showToast('Oturum güvenliği yenilendi. Değişikliklerin kaydedilmesi için lütfen tekrar giriş yapın.');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [session, showToast]);
+
   useEffect(() => {
     if (!toastMessage) return;
-    const timer = window.setTimeout(() => setToastMessage(null), 3000);
+    const timer = window.setTimeout(() => setToastMessage(null), 3500);
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
@@ -936,57 +987,78 @@ export default function App() {
   // Cloud SQL live subscriptions (public catalogs + admin/member scoped sync)
   useEffect(() => {
     return subscribePublicCollections(effectiveAdmin, {
-      onAnnouncements: (items) => setAnnouncements(sortAnnouncementsNewestFirst(items)),
+      onAnnouncements: (items) => {
+        const sorted = sortAnnouncementsNewestFirst(items);
+        setAnnouncements((prev) => dedupeState(prev, sorted));
+      },
       onPosts: (items) =>
         setPosts((prev) => {
           const likedIds = new Set(prev.filter((p) => p.likedByMe).map((p) => p.id));
-          return items.map((p) => ({ ...p, likedByMe: likedIds.has(p.id) || Boolean(p.likedByMe) }));
+          const next = items.map((p) => ({
+            ...p,
+            likedByMe: likedIds.has(p.id) || Boolean(p.likedByMe),
+          }));
+          return dedupeState(prev, next);
         }),
-      onProducts: (items) => setProducts(items),
-      onPromoSlides: (items) =>
-        setPromoSlides(
-          items.map((slide) => ({
-            ...slide,
-            image: resolveLocalAssetUrl(slide.image, HERO_MOUNTAIN_IMAGE),
-            published: slide.published !== false,
-          }))
-        ),
-      onAdBanners: (items) =>
-        setAdBanners(
-          items.map((ad) => ({
-            ...ad,
-            logoImage: ad.logoImage ? resolveLocalAssetUrl(ad.logoImage) : undefined,
-            backgroundImage: resolveLocalAssetUrl(ad.backgroundImage, HERO_MOUNTAIN_IMAGE),
-          }))
-        ),
-      onBusSchedules: (items) => setBusSchedules(items),
-      onDolmusStops: (items) => setDolmusStops(items),
-      onBoardMembers: (items) => setBoardMembers(items),
-      onImportantPhones: (items) => setImportantPhones(items),
-      onCultureStories: (items) => setCultureStories(items),
-      onGalleryPhotos: (items) => setGalleryPhotos(items),
-      onLugatEntries: (items) => setLugatEntries(items),
+      onProducts: (items) => setProducts((prev) => dedupeState(prev, items)),
+      onPromoSlides: (items) => {
+        const next = items.map((slide) => ({
+          ...slide,
+          image: resolveLocalAssetUrl(slide.image, HERO_MOUNTAIN_IMAGE),
+          published: slide.published !== false,
+        }));
+        setPromoSlides((prev) => dedupeState(prev, next));
+      },
+      onAdBanners: (items) => {
+        const next = items.map((ad) => ({
+          ...ad,
+          logoImage: ad.logoImage ? resolveLocalAssetUrl(ad.logoImage) : undefined,
+          backgroundImage: resolveLocalAssetUrl(ad.backgroundImage, HERO_MOUNTAIN_IMAGE),
+        }));
+        setAdBanners((prev) => dedupeState(prev, next));
+      },
+      onBusSchedules: (items) => setBusSchedules((prev) => dedupeState(prev, items)),
+      onDolmusStops: (items) => setDolmusStops((prev) => dedupeState(prev, items)),
+      onBoardMembers: (items) => setBoardMembers((prev) => dedupeState(prev, items)),
+      onImportantPhones: (items) => setImportantPhones((prev) => dedupeState(prev, items)),
+      onCultureStories: (items) => setCultureStories((prev) => dedupeState(prev, items)),
+      onGalleryPhotos: (items) => setGalleryPhotos((prev) => dedupeState(prev, items)),
+      onLugatEntries: (items) => setLugatEntries((prev) => dedupeState(prev, items)),
       onNotifications: (items) =>
         setNotifications((prev) => {
           const readMap = new Map(prev.map((n) => [n.id, n.read]));
-          return items.map((n) => ({ ...n, read: readMap.get(n.id) ?? Boolean(n.read) }));
+          const next = items.map((n) => ({ ...n, read: readMap.get(n.id) ?? Boolean(n.read) }));
+          return dedupeState(prev, next);
         }),
-      onAboutConfig: (cfg) => setAboutConfig(cfg),
-      onYoutubeConfig: (cfg) => setYoutubeConfig(cfg),
-      onSocialMedia: (cfg) => setSocialMedia(cfg),
-      onBankTransferInfo: (cfg) => setBankTransferInfo(cfg),
-      onVolunteerAreas: (areas) => setVolunteerAreas(areas),
-      onDailyNotificationConfig: (cfg) =>
-        setDailyNotificationConfig(normalizeDailyNotificationConfig(cfg)),
-      onMembers: (items) => setMembers(items),
-      onOrders: (items) => setOrders(items),
-      onEventApplications: (items) => setEventApplications(items),
-      onJobApplications: (items) => setJobApplications(items),
-      onContactMessages: (items) => setContactMessages(items),
-      onAidRequests: (items) => setAidRequests(items),
-      onVolunteers: (items) => setVolunteers(items),
-      onReports: (items) => setReports(items),
-      onScheduledNotifications: (items) => setScheduledNotifications(items),
+      onAboutConfig: (cfg) => setAboutConfig((prev) => dedupeState(prev, cfg)),
+      onYoutubeConfig: (cfg) => {
+        syncLocalStorageSetting('sihli-youtube-config-v2', cfg);
+        setYoutubeConfig((prev) => dedupeState(prev, cfg));
+      },
+      onSocialMedia: (cfg) => {
+        syncLocalStorageSetting('sihli-social-media-v1', cfg);
+        setSocialMedia((prev) => dedupeState(prev, cfg));
+      },
+      onBankTransferInfo: (cfg) => {
+        syncLocalStorageSetting('sihli-bank-transfer-v1', cfg);
+        setBankTransferInfo((prev) => dedupeState(prev, cfg));
+      },
+      onVolunteerAreas: (areas) => setVolunteerAreas((prev) => dedupeState(prev, areas)),
+      onDailyNotificationConfig: (cfg) => {
+        const normalized = normalizeDailyNotificationConfig(cfg);
+        syncLocalStorageSetting('sihli-daily-notif-config-v1', normalized);
+        setDailyNotificationConfig((prev) => dedupeState(prev, normalized));
+      },
+      onMembers: (items) => setMembers((prev) => dedupeState(prev, items)),
+      onOrders: (items) => setOrders((prev) => dedupeState(prev, items)),
+      onEventApplications: (items) => setEventApplications((prev) => dedupeState(prev, items)),
+      onJobApplications: (items) => setJobApplications((prev) => dedupeState(prev, items)),
+      onContactMessages: (items) => setContactMessages((prev) => dedupeState(prev, items)),
+      onAidRequests: (items) => setAidRequests((prev) => dedupeState(prev, items)),
+      onVolunteers: (items) => setVolunteers((prev) => dedupeState(prev, items)),
+      onReports: (items) => setReports((prev) => dedupeState(prev, items)),
+      onScheduledNotifications: (items) =>
+        setScheduledNotifications((prev) => dedupeState(prev, items)),
       onMemberSelf: (member) => {
         setSession((prev) => {
           if (!prev || prev.memberId !== member.id) return prev;
@@ -1131,48 +1203,87 @@ export default function App() {
   }, [handleLogout, session, showToast]);
 
   const handleAddBoardMember = useCallback(
-    (member: Omit<BoardMember, 'id'>) => {
+    async (member: Omit<BoardMember, 'id'>) => {
+      const prevBoard = boardMembers;
       const entry: BoardMember = { ...member, id: `bm-${Date.now()}` };
       setBoardMembers((prev) => [...prev, entry]);
-      void savePublicCatalogDoc('boardMembers', entry.id!, entry as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'boardMembers',
+        entry.id!,
+        entry as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setBoardMembers(prevBoard);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`${member.name} yönetim kuruluna eklendi.`);
     },
-    [showToast]
+    [boardMembers, reportSaveFailure, showToast]
   );
 
   const handleUpdateBoardMember = useCallback(
-    (updated: BoardMember) => {
+    async (updated: BoardMember) => {
+      const prevBoard = boardMembers;
       const key = updated.id || updated.name;
+      const docId = updated.id || sanitizeFirestoreId(updated.name);
+      const nextItem: BoardMember = { ...updated, id: docId };
       setBoardMembers((prev) =>
-        prev.map((b) => ((b.id || b.name) === key ? { ...b, ...updated } : b))
+        prev.map((b) => ((b.id || b.name) === key ? { ...b, ...nextItem } : b))
       );
-      if (updated.id) {
-        void savePublicCatalogDoc('boardMembers', updated.id, updated as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'boardMembers',
+        docId,
+        nextItem as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setBoardMembers(prevBoard);
+        reportSaveFailure(res);
+        return;
       }
       showToast(`${updated.name} yönetici bilgileri güncellendi.`);
     },
-    [showToast]
+    [boardMembers, reportSaveFailure, showToast]
   );
 
   const handleDeleteBoardMember = useCallback(
-    (idOrName: string) => {
+    async (idOrName: string) => {
+      const prevBoard = boardMembers;
       const target = boardMembers.find((b) => (b.id || b.name) === idOrName);
       setBoardMembers((prev) => prev.filter((b) => (b.id || b.name) !== idOrName));
-      if (target?.id || idOrName.startsWith('bm-')) {
-        void deleteCollectionDoc('boardMembers', target?.id || idOrName);
+      const docId = target?.id || (idOrName.startsWith('bm-') ? idOrName : '');
+      if (docId) {
+        const res = await deleteCollectionDoc('boardMembers', docId);
+        if (!res.ok) {
+          setBoardMembers(prevBoard);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Yönetici kaydı silindi.');
     },
-    [boardMembers, showToast]
+    [boardMembers, reportSaveFailure, showToast]
   );
 
   const handleUpdateBankTransferInfo = useCallback(
-    (next: BankTransferConfig) => {
+    async (next: BankTransferConfig): Promise<boolean> => {
+      const prevInfo = bankTransferInfo;
       setBankTransferInfo(next);
-      void saveAppSettingDoc('bankTransferInfo', next as unknown as Record<string, unknown>);
+      syncLocalStorageSetting('sihli-bank-transfer-v1', next);
+      const res = await saveAppSettingDoc(
+        'bankTransferInfo',
+        next as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setBankTransferInfo(prevInfo);
+        syncLocalStorageSetting('sihli-bank-transfer-v1', prevInfo);
+        reportSaveFailure(res);
+        return false;
+      }
       showToast('Havale / EFT banka hesap bilgileri güncellendi.');
+      return true;
     },
-    [showToast]
+    [bankTransferInfo, reportSaveFailure, showToast]
   );
 
   const handleBlockUser = useCallback(
@@ -1217,63 +1328,90 @@ export default function App() {
   );
 
   const handleResolveReport = useCallback(
-    (reportId: string) => {
+    async (reportId: string) => {
+      const prevReports = reports;
       const target = reports.find((r) => r.id === reportId);
       setReports((prev) =>
         prev.map((r) => (r.id === reportId ? { ...r, status: 'Çözüldü' } : r))
       );
       if (target) {
-        void saveCollectionDoc('reports', reportId, { ...target, status: 'Çözüldü' });
+        const res = await saveCollectionDoc('reports', reportId, { ...target, status: 'Çözüldü' });
+        if (!res.ok) {
+          setReports(prevReports);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Şikayet kaydı çözüldü olarak işaretlendi.');
     },
-    [reports, showToast]
+    [reportSaveFailure, reports, showToast]
   );
 
   const handleDeleteReport = useCallback(
-    (reportId: string) => {
+    async (reportId: string) => {
+      const prevReports = reports;
       setReports((prev) => prev.filter((r) => r.id !== reportId));
-      void deleteCollectionDoc('reports', reportId);
+      const res = await deleteCollectionDoc('reports', reportId);
+      if (!res.ok) {
+        setReports(prevReports);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Şikayet kaydı kaldırıldı.');
     },
-    [showToast]
+    [reportSaveFailure, reports, showToast]
   );
 
   const handleUpdateYouTubeConfig = useCallback(
-    (next: YouTubeConfig) => {
+    async (next: YouTubeConfig): Promise<boolean> => {
+      const prevCfg = youtubeConfig;
       setYoutubeConfig(next);
-      void saveAppSettingDoc('youtubeConfig', next as unknown as Record<string, unknown>);
-      try {
-        window.localStorage.setItem('sihli-youtube-config-v2', JSON.stringify(next));
-      } catch {
-        // Ignore storage errors
+      syncLocalStorageSetting('sihli-youtube-config-v2', next);
+      const res = await saveAppSettingDoc('youtubeConfig', next as unknown as Record<string, unknown>);
+      if (!res.ok) {
+        setYoutubeConfig(prevCfg);
+        syncLocalStorageSetting('sihli-youtube-config-v2', prevCfg);
+        reportSaveFailure(res);
+        return false;
       }
       if (!next.channelUrl && !next.videoUrl) {
         showToast('YouTube kanal ve video bağlantıları kaldırıldı.');
       } else {
         showToast('YouTube kanal ve video önizlemesi güncellendi.');
       }
+      return true;
     },
-    [showToast]
+    [reportSaveFailure, showToast, youtubeConfig]
   );
 
   const handleAddProduct = useCallback(
-    (product: Omit<StoreProduct, 'id'>) => {
+    async (product: Omit<StoreProduct, 'id'>) => {
+      const prevProducts = products;
       const entry: StoreProduct = {
         ...product,
         id: `prod-${Date.now()}`,
       };
       setProducts((prev) => [entry, ...prev]);
-      void savePublicCatalogDoc('products', entry.id, entry as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'products',
+        entry.id,
+        entry as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setProducts(prevProducts);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`${product.name} Store’a eklendi.`);
     },
-    [showToast]
+    [products, reportSaveFailure, showToast]
   );
 
   const handleUpdateProduct = useCallback(
-    (updated: StoreProduct) => {
+    async (updated: StoreProduct) => {
+      const prevProducts = products;
+      const prevCart = cart;
       setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-      void savePublicCatalogDoc('products', updated.id, updated as unknown as Record<string, unknown>);
       setCart((prev) =>
         prev.map((item) => {
           if (item.product.id !== updated.id) return item;
@@ -1286,36 +1424,60 @@ export default function App() {
           return { ...item, product: updated, selectedSize: validSize };
         })
       );
+      const res = await savePublicCatalogDoc(
+        'products',
+        updated.id,
+        updated as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setProducts(prevProducts);
+        setCart(prevCart);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`${updated.name} bilgileri güncellendi.`);
     },
-    [showToast]
+    [cart, products, reportSaveFailure, showToast]
   );
 
   const handleDeleteProduct = useCallback(
-    (productId: string) => {
+    async (productId: string) => {
+      const prevProducts = products;
+      const prevCart = cart;
       setProducts((prev) => prev.filter((p) => p.id !== productId));
       setCart((prev) => prev.filter((c) => c.product.id !== productId));
-      void deleteCollectionDoc('products', productId);
+      const res = await deleteCollectionDoc('products', productId);
+      if (!res.ok) {
+        setProducts(prevProducts);
+        setCart(prevCart);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Ürün Store’dan kaldırıldı.');
     },
-    [showToast]
+    [cart, products, reportSaveFailure, showToast]
   );
 
   const handleToggleProductStock = useCallback(
-    (productId: string) => {
+    async (productId: string) => {
+      const prevProducts = products;
       const target = products.find((p) => p.id === productId);
+      if (!target) return;
       setProducts((prev) =>
         prev.map((p) => (p.id === productId ? { ...p, inStock: !p.inStock } : p))
       );
-      if (target) {
-        void savePublicCatalogDoc('products', productId, {
-          ...(target as unknown as Record<string, unknown>),
-          inStock: !target.inStock,
-        });
+      const res = await savePublicCatalogDoc('products', productId, {
+        ...(target as unknown as Record<string, unknown>),
+        inStock: !target.inStock,
+      });
+      if (!res.ok) {
+        setProducts(prevProducts);
+        reportSaveFailure(res);
+        return;
       }
       showToast('Ürün stok durumu güncellendi.');
     },
-    [products, showToast]
+    [products, reportSaveFailure, showToast]
   );
 
   const handleUpdatePrayerLocation = useCallback(
@@ -1556,16 +1718,23 @@ export default function App() {
   );
 
   const handleDeletePost = useCallback(
-    (postId: string) => {
+    async (postId: string) => {
+      const prevPosts = posts;
       setPosts((prev) => prev.filter((p) => p.id !== postId));
-      void deleteCollectionDoc('posts', postId);
+      const res = await deleteCollectionDoc('posts', postId);
+      if (!res.ok) {
+        setPosts(prevPosts);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Paylaşım silindi.');
     },
-    [showToast]
+    [posts, reportSaveFailure, showToast]
   );
 
   const handlePublishPost = useCallback(
-    (content: string, location: string, image?: string) => {
+    async (content: string, location: string, image?: string) => {
+      const prevPosts = posts;
       const author = session?.fullName || 'Üye';
       const isAdminUser = session?.role === 'admin';
       const newPost: CommunityPost = {
@@ -1583,7 +1752,16 @@ export default function App() {
         approvalStatus: isAdminUser ? 'approved' : 'pending',
       };
       setPosts((prev) => [newPost, ...prev]);
-      void saveCollectionDoc('posts', newPost.id, newPost as unknown as Record<string, unknown>);
+      const res = await saveCollectionDoc(
+        'posts',
+        newPost.id,
+        newPost as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setPosts(prevPosts);
+        reportSaveFailure(res);
+        return;
+      }
       handleNavigate('services', 'community');
       showToast(
         isAdminUser
@@ -1591,41 +1769,53 @@ export default function App() {
           : 'Paylaşımınız yönetici onayına gönderildi. Onay sonrası akışta yayınlanacaktır.'
       );
     },
-    [session, handleNavigate, showToast]
+    [handleNavigate, posts, reportSaveFailure, session, showToast]
   );
 
   const handleApprovePost = useCallback(
-    (postId: string) => {
+    async (postId: string) => {
+      const prevPosts = posts;
       const target = posts.find((p) => p.id === postId);
       setPosts((prev) =>
         prev.map((p) => (p.id === postId ? { ...p, approvalStatus: 'approved' } : p))
       );
       if (target) {
-        void saveCollectionDoc('posts', postId, {
+        const res = await saveCollectionDoc('posts', postId, {
           ...(target as unknown as Record<string, unknown>),
           approvalStatus: 'approved',
         });
+        if (!res.ok) {
+          setPosts(prevPosts);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Paylaşım onaylandı ve topluluk akışında yayınlandı.');
     },
-    [posts, showToast]
+    [posts, reportSaveFailure, showToast]
   );
 
   const handleRejectPost = useCallback(
-    (postId: string) => {
+    async (postId: string) => {
+      const prevPosts = posts;
       const target = posts.find((p) => p.id === postId);
       setPosts((prev) =>
         prev.map((p) => (p.id === postId ? { ...p, approvalStatus: 'rejected' } : p))
       );
       if (target) {
-        void saveCollectionDoc('posts', postId, {
+        const res = await saveCollectionDoc('posts', postId, {
           ...(target as unknown as Record<string, unknown>),
           approvalStatus: 'rejected',
         });
+        if (!res.ok) {
+          setPosts(prevPosts);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Paylaşım yayından kaldırıldı / reddedildi.');
     },
-    [posts, showToast]
+    [posts, reportSaveFailure, showToast]
   );
 
   const handleSubmitWeddingRequest = useCallback(
@@ -1743,48 +1933,68 @@ export default function App() {
   );
 
   const handleAddVolunteerArea = useCallback(
-    (area: string) => {
+    async (area: string) => {
       const cleaned = area.trim();
       if (!cleaned) return;
       if (volunteerAreas.some((a) => a.toLowerCase() === cleaned.toLowerCase())) {
         showToast('Bu gönüllülük alanı zaten listede mevcut.');
         return;
       }
+      const prevAreas = volunteerAreas;
       const nextAreas = [...volunteerAreas, cleaned];
       setVolunteerAreas(nextAreas);
-      void saveAppSettingDoc('volunteerAreas', { areas: nextAreas });
+      const res = await saveAppSettingDoc('volunteerAreas', { areas: nextAreas });
+      if (!res.ok) {
+        setVolunteerAreas(prevAreas);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`"${cleaned}" gönüllülük alanı eklendi.`);
     },
-    [showToast, volunteerAreas]
+    [reportSaveFailure, showToast, volunteerAreas]
   );
 
   const handleUpdateVolunteerArea = useCallback(
-    (oldArea: string, nextArea: string) => {
+    async (oldArea: string, nextArea: string) => {
       const cleaned = nextArea.trim();
       if (!cleaned) return;
+      const prevAreas = volunteerAreas;
+      const prevVolunteers = volunteers;
       const nextAreas = volunteerAreas.map((a) => (a === oldArea ? cleaned : a));
       setVolunteerAreas(nextAreas);
-      void saveAppSettingDoc('volunteerAreas', { areas: nextAreas });
       setVolunteers((prev) =>
         prev.map((v) => (v.skillArea === oldArea ? { ...v, skillArea: cleaned } : v))
       );
+      const res = await saveAppSettingDoc('volunteerAreas', { areas: nextAreas });
+      if (!res.ok) {
+        setVolunteerAreas(prevAreas);
+        setVolunteers(prevVolunteers);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`"${cleaned}" olarak güncellendi.`);
     },
-    [showToast, volunteerAreas]
+    [reportSaveFailure, showToast, volunteerAreas, volunteers]
   );
 
   const handleDeleteVolunteerArea = useCallback(
-    (area: string) => {
+    async (area: string) => {
       if (volunteerAreas.length <= 1) {
         showToast('En az bir gönüllülük alanı aktif kalmalıdır.');
         return;
       }
+      const prevAreas = volunteerAreas;
       const nextAreas = volunteerAreas.filter((a) => a !== area);
       setVolunteerAreas(nextAreas);
-      void saveAppSettingDoc('volunteerAreas', { areas: nextAreas });
+      const res = await saveAppSettingDoc('volunteerAreas', { areas: nextAreas });
+      if (!res.ok) {
+        setVolunteerAreas(prevAreas);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`"${area}" gönüllülük alanı kaldırıldı.`);
     },
-    [showToast, volunteerAreas]
+    [reportSaveFailure, showToast, volunteerAreas]
   );
 
   const handleSubmitEventApplication = useCallback(
@@ -1812,7 +2022,8 @@ export default function App() {
   );
 
   const handleDecideEventApplication = useCallback(
-    (appId: string, decision: 'approved' | 'rejected' | 'pending') => {
+    async (appId: string, decision: 'approved' | 'rejected' | 'pending') => {
+      const prevApps = eventApplications;
       const target = eventApplications.find((a) => a.id === appId);
       if (!target) return;
 
@@ -1831,10 +2042,15 @@ export default function App() {
       setEventApplications((prev) =>
         prev.map((a) => (a.id === appId ? { ...a, status: decision } : a))
       );
-      void saveCollectionDoc('eventApplications', appId, {
+      const res = await saveCollectionDoc('eventApplications', appId, {
         ...(target as unknown as Record<string, unknown>),
         status: decision,
       });
+      if (!res.ok) {
+        setEventApplications(prevApps);
+        reportSaveFailure(res);
+        return;
+      }
 
       if (decision === 'pending') {
         showToast(`${target.applicantName} başvurusu tekrar incelemeye alındı.`);
@@ -1865,20 +2081,26 @@ export default function App() {
           : `${target.applicantName} başvurusu reddedildi.`
       );
     },
-    [eventApplications, announcements, showToast]
+    [announcements, eventApplications, reportSaveFailure, showToast]
   );
 
   const handleDecideVolunteer = useCallback(
-    (volId: string, status: 'Onaylandı' | 'Reddedildi' | 'Bekliyor') => {
+    async (volId: string, status: 'Onaylandı' | 'Reddedildi' | 'Bekliyor') => {
+      const prevVolunteers = volunteers;
       const target = volunteers.find((v) => v.id === volId);
       setVolunteers((prev) =>
         prev.map((v) => (v.id === volId ? { ...v, status } : v))
       );
       if (target) {
-        void saveCollectionDoc('volunteers', volId, {
+        const res = await saveCollectionDoc('volunteers', volId, {
           ...(target as unknown as Record<string, unknown>),
           status,
         });
+        if (!res.ok) {
+          setVolunteers(prevVolunteers);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast(
         status === 'Bekliyor'
@@ -1886,7 +2108,7 @@ export default function App() {
           : `Gönüllü başvurusu ${status.toLowerCase()}.`
       );
     },
-    [volunteers, showToast]
+    [reportSaveFailure, showToast, volunteers]
   );
 
   const handleSubmitJobApplication = useCallback(
@@ -1919,16 +2141,22 @@ export default function App() {
   );
 
   const handleDecideJobApplication = useCallback(
-    (appId: string, status: 'Onaylandı' | 'Reddedildi' | 'Değerlendiriliyor') => {
+    async (appId: string, status: 'Onaylandı' | 'Reddedildi' | 'Değerlendiriliyor') => {
+      const prevApps = jobApplications;
       const target = jobApplications.find((j) => j.id === appId);
       setJobApplications((prev) =>
         prev.map((j) => (j.id === appId ? { ...j, status } : j))
       );
       if (target) {
-        void saveCollectionDoc('jobApplications', appId, {
+        const res = await saveCollectionDoc('jobApplications', appId, {
           ...(target as unknown as Record<string, unknown>),
           status,
         });
+        if (!res.ok) {
+          setJobApplications(prevApps);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast(
         status === 'Değerlendiriliyor'
@@ -1936,7 +2164,7 @@ export default function App() {
           : `İlan başvurusu ${status.toLowerCase()}.`
       );
     },
-    [jobApplications, showToast]
+    [jobApplications, reportSaveFailure, showToast]
   );
 
   const handleSubmitContactMessage = useCallback(
@@ -1966,37 +2194,49 @@ export default function App() {
   );
 
   const handleMarkContactReplied = useCallback(
-    (msgId: string) => {
+    async (msgId: string) => {
+      const prevMsgs = contactMessages;
       const target = contactMessages.find((c) => c.id === msgId);
       setContactMessages((prev) =>
         prev.map((c) => (c.id === msgId ? { ...c, status: 'Yanıtlandı' } : c))
       );
       if (target) {
-        void saveCollectionDoc('contactMessages', msgId, {
+        const res = await saveCollectionDoc('contactMessages', msgId, {
           ...(target as unknown as Record<string, unknown>),
           status: 'Yanıtlandı',
         });
+        if (!res.ok) {
+          setContactMessages(prevMsgs);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('İletişim mesajı yanıtlandı olarak işaretlendi.');
     },
-    [contactMessages, showToast]
+    [contactMessages, reportSaveFailure, showToast]
   );
 
   const handleRevertContactReplied = useCallback(
-    (msgId: string) => {
+    async (msgId: string) => {
+      const prevMsgs = contactMessages;
       const target = contactMessages.find((c) => c.id === msgId);
       setContactMessages((prev) =>
         prev.map((c) => (c.id === msgId ? { ...c, status: 'Yeni' } : c))
       );
       if (target) {
-        void saveCollectionDoc('contactMessages', msgId, {
+        const res = await saveCollectionDoc('contactMessages', msgId, {
           ...(target as unknown as Record<string, unknown>),
           status: 'Yeni',
         });
+        if (!res.ok) {
+          setContactMessages(prevMsgs);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('İletişim mesajı durumu Yeni olarak geri alındı.');
     },
-    [contactMessages, showToast]
+    [contactMessages, reportSaveFailure, showToast]
   );
 
   const handleSubmitAidRequest = useCallback(
@@ -2027,23 +2267,29 @@ export default function App() {
   );
 
   const handleDecideAidRequest = useCallback(
-    (
+    async (
       reqId: string,
       status: 'Onaylandı' | 'Tamamlandı' | 'Reddedildi' | 'İnceleniyor'
     ) => {
+      const prevReqs = aidRequests;
       const target = aidRequests.find((a) => a.id === reqId);
       setAidRequests((prev) =>
         prev.map((a) => (a.id === reqId ? { ...a, status } : a))
       );
       if (target) {
-        void saveCollectionDoc('aidRequests', reqId, {
+        const res = await saveCollectionDoc('aidRequests', reqId, {
           ...(target as unknown as Record<string, unknown>),
           status,
         });
+        if (!res.ok) {
+          setAidRequests(prevReqs);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast(`Yardım talebi durumu: ${status}`);
     },
-    [aidRequests, showToast]
+    [aidRequests, reportSaveFailure, showToast]
   );
 
   const buildReplyEntry = useCallback(
@@ -2269,21 +2515,26 @@ export default function App() {
   );
 
   const handleUpdateSocialMedia = useCallback(
-    (next: SocialMediaConfig) => {
+    async (next: SocialMediaConfig): Promise<boolean> => {
+      const prevMedia = socialMedia;
       setSocialMedia(next);
-      void saveAppSettingDoc('socialMedia', next as unknown as Record<string, unknown>);
-      try {
-        window.localStorage.setItem('sihli-social-media-v1', JSON.stringify(next));
-      } catch {
-        // Ignore storage errors
+      syncLocalStorageSetting('sihli-social-media-v1', next);
+      const res = await saveAppSettingDoc('socialMedia', next as unknown as Record<string, unknown>);
+      if (!res.ok) {
+        setSocialMedia(prevMedia);
+        syncLocalStorageSetting('sihli-social-media-v1', prevMedia);
+        reportSaveFailure(res);
+        return false;
       }
       showToast('Sosyal medya hesap bağlantıları güncellendi.');
+      return true;
     },
-    [showToast]
+    [reportSaveFailure, showToast, socialMedia]
   );
 
   const handleAddGalleryPhoto = useCallback(
-    (photo: Omit<GalleryPhoto, 'id' | 'dateLabel'>) => {
+    async (photo: Omit<GalleryPhoto, 'id' | 'dateLabel'>) => {
+      const prevPhotos = galleryPhotos;
       const isAdminUser = session?.role === 'admin';
       const entry: GalleryPhoto = {
         ...photo,
@@ -2292,70 +2543,108 @@ export default function App() {
         approvalStatus: photo.approvalStatus || (isAdminUser ? 'approved' : 'pending'),
       };
       setGalleryPhotos((prev) => [entry, ...prev]);
-      void saveCollectionDoc('galleryPhotos', entry.id, entry as unknown as Record<string, unknown>);
+      const res = await saveCollectionDoc(
+        'galleryPhotos',
+        entry.id,
+        entry as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setGalleryPhotos(prevPhotos);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(
         entry.approvalStatus === 'approved'
           ? 'Fotoğraf köy galerisine eklendi.'
           : 'Fotoğrafınız yönetici onayına gönderildi.'
       );
     },
-    [session, showToast]
+    [galleryPhotos, reportSaveFailure, session, showToast]
   );
 
   const handleApproveGalleryPhoto = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      const prevPhotos = galleryPhotos;
       const target = galleryPhotos.find((g) => g.id === id);
       setGalleryPhotos((prev) =>
         prev.map((g) => (g.id === id ? { ...g, approvalStatus: 'approved' } : g))
       );
       if (target) {
-        void saveCollectionDoc('galleryPhotos', id, {
+        const res = await saveCollectionDoc('galleryPhotos', id, {
           ...(target as unknown as Record<string, unknown>),
           approvalStatus: 'approved',
         });
+        if (!res.ok) {
+          setGalleryPhotos(prevPhotos);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Fotoğraf onaylandı ve köy galerisinde yayınlandı.');
     },
-    [galleryPhotos, showToast]
+    [galleryPhotos, reportSaveFailure, showToast]
   );
 
   const handleRejectGalleryPhoto = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      const prevPhotos = galleryPhotos;
       const target = galleryPhotos.find((g) => g.id === id);
       setGalleryPhotos((prev) =>
         prev.map((g) => (g.id === id ? { ...g, approvalStatus: 'rejected' } : g))
       );
       if (target) {
-        void saveCollectionDoc('galleryPhotos', id, {
+        const res = await saveCollectionDoc('galleryPhotos', id, {
           ...(target as unknown as Record<string, unknown>),
           approvalStatus: 'rejected',
         });
+        if (!res.ok) {
+          setGalleryPhotos(prevPhotos);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Galeri fotoğrafı reddedildi.');
     },
-    [galleryPhotos, showToast]
+    [galleryPhotos, reportSaveFailure, showToast]
   );
 
   const handleUpdateGalleryPhoto = useCallback(
-    (updated: GalleryPhoto) => {
+    async (updated: GalleryPhoto) => {
+      const prevPhotos = galleryPhotos;
       setGalleryPhotos((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
-      void saveCollectionDoc('galleryPhotos', updated.id, updated as unknown as Record<string, unknown>);
+      const res = await saveCollectionDoc(
+        'galleryPhotos',
+        updated.id,
+        updated as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setGalleryPhotos(prevPhotos);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`"${updated.title}" galeri kaydı güncellendi.`);
     },
-    [showToast]
+    [galleryPhotos, reportSaveFailure, showToast]
   );
 
   const handleDeleteGalleryPhoto = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      const prevPhotos = galleryPhotos;
       setGalleryPhotos((prev) => prev.filter((g) => g.id !== id));
-      void deleteCollectionDoc('galleryPhotos', id);
+      const res = await deleteCollectionDoc('galleryPhotos', id);
+      if (!res.ok) {
+        setGalleryPhotos(prevPhotos);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Fotoğraf galeriden kaldırıldı.');
     },
-    [showToast]
+    [galleryPhotos, reportSaveFailure, showToast]
   );
 
   const handleAddLugatEntry = useCallback(
-    (entry: LugatEntry) => {
+    async (entry: LugatEntry) => {
+      const prevEntries = lugatEntries;
       const isAdminUser = session?.role === 'admin';
       const status = entry.approvalStatus || (isAdminUser ? 'approved' : 'pending');
       const withId: LugatEntry = {
@@ -2364,22 +2653,28 @@ export default function App() {
         approvalStatus: status,
       };
       setLugatEntries((prev) => [withId, ...prev]);
-      void saveCollectionDoc(
+      const res = await saveCollectionDoc(
         'lugatEntries',
         withId.id!,
         withId as unknown as Record<string, unknown>
       );
+      if (!res.ok) {
+        setLugatEntries(prevEntries);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(
         status === 'approved'
           ? `"${entry.word}" sözlüğe eklendi.`
           : `"${entry.word}" öneriniz yönetici onayına gönderildi.`
       );
     },
-    [session, showToast]
+    [lugatEntries, reportSaveFailure, session, showToast]
   );
 
   const handleApproveLugatEntry = useCallback(
-    (wordOrId: string) => {
+    async (wordOrId: string) => {
+      const prevEntries = lugatEntries;
       const target = lugatEntries.find((item) => (item.id || item.word) === wordOrId);
       setLugatEntries((prev) =>
         prev.map((item) =>
@@ -2388,19 +2683,25 @@ export default function App() {
       );
       if (target) {
         const docId = target.id || sanitizeFirestoreId(target.word);
-        void saveCollectionDoc('lugatEntries', docId, {
+        const res = await saveCollectionDoc('lugatEntries', docId, {
           ...(target as unknown as Record<string, unknown>),
           id: docId,
           approvalStatus: 'approved',
         });
+        if (!res.ok) {
+          setLugatEntries(prevEntries);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Sözcük onaylandı ve sözlükte yayınlandı.');
     },
-    [lugatEntries, showToast]
+    [lugatEntries, reportSaveFailure, showToast]
   );
 
   const handleRejectLugatEntry = useCallback(
-    (wordOrId: string) => {
+    async (wordOrId: string) => {
+      const prevEntries = lugatEntries;
       const target = lugatEntries.find((item) => (item.id || item.word) === wordOrId);
       setLugatEntries((prev) =>
         prev.map((item) =>
@@ -2409,118 +2710,194 @@ export default function App() {
       );
       if (target) {
         const docId = target.id || sanitizeFirestoreId(target.word);
-        void saveCollectionDoc('lugatEntries', docId, {
+        const res = await saveCollectionDoc('lugatEntries', docId, {
           ...(target as unknown as Record<string, unknown>),
           id: docId,
           approvalStatus: 'rejected',
         });
+        if (!res.ok) {
+          setLugatEntries(prevEntries);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Sözcük önerisi reddedildi.');
     },
-    [lugatEntries, showToast]
+    [lugatEntries, reportSaveFailure, showToast]
   );
 
   const handleUpdateLugatEntry = useCallback(
-    (prevWordOrId: string, updated: LugatEntry) => {
+    async (prevWordOrId: string, updated: LugatEntry) => {
+      const prevEntries = lugatEntries;
       const existing = lugatEntries.find((item) => (item.id || item.word) === prevWordOrId);
       const resolvedId = existing?.id || updated.id || `lug-${Date.now()}`;
       const nextEntry = { ...updated, id: resolvedId };
       setLugatEntries((prev) =>
         prev.map((item) => ((item.id || item.word) === prevWordOrId ? nextEntry : item))
       );
-      void saveCollectionDoc('lugatEntries', resolvedId, nextEntry as unknown as Record<string, unknown>);
+      const res = await saveCollectionDoc(
+        'lugatEntries',
+        resolvedId,
+        nextEntry as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setLugatEntries(prevEntries);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`"${updated.word}" sözlük kaydı güncellendi.`);
     },
-    [lugatEntries, showToast]
+    [lugatEntries, reportSaveFailure, showToast]
   );
 
   const handleDeleteLugatEntry = useCallback(
-    (wordOrId: string) => {
+    async (wordOrId: string) => {
+      const prevEntries = lugatEntries;
       const target = lugatEntries.find((item) => (item.id || item.word) === wordOrId);
       setLugatEntries((prev) => prev.filter((item) => (item.id || item.word) !== wordOrId));
       if (target?.id) {
-        void deleteCollectionDoc('lugatEntries', target.id);
+        const res = await deleteCollectionDoc('lugatEntries', target.id);
+        if (!res.ok) {
+          setLugatEntries(prevEntries);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Sözlük kelimesi silindi.');
     },
-    [lugatEntries, showToast]
+    [lugatEntries, reportSaveFailure, showToast]
   );
 
   const handleAddCultureStory = useCallback(
-    (story: Omit<CultureStory, 'id'>) => {
+    async (story: Omit<CultureStory, 'id'>) => {
+      const prevStories = cultureStories;
       const entry: CultureStory = { ...story, id: `cul-${Date.now()}` };
       setCultureStories((prev) => [entry, ...prev]);
-      void savePublicCatalogDoc('cultureStories', entry.id, entry as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'cultureStories',
+        entry.id,
+        entry as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setCultureStories(prevStories);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`"${story.title}" Müzik & Kültür bölümüne eklendi.`);
     },
-    [showToast]
+    [cultureStories, reportSaveFailure, showToast]
   );
 
   const handleUpdateCultureStory = useCallback(
-    (updated: CultureStory) => {
+    async (updated: CultureStory) => {
+      const prevStories = cultureStories;
       setCultureStories((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-      void savePublicCatalogDoc('cultureStories', updated.id, updated as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'cultureStories',
+        updated.id,
+        updated as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setCultureStories(prevStories);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`"${updated.title}" güncellendi.`);
     },
-    [showToast]
+    [cultureStories, reportSaveFailure, showToast]
   );
 
   const handleDeleteCultureStory = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      const prevStories = cultureStories;
       setCultureStories((prev) => prev.filter((c) => c.id !== id));
-      void deleteCollectionDoc('cultureStories', id);
+      const res = await deleteCollectionDoc('cultureStories', id);
+      if (!res.ok) {
+        setCultureStories(prevStories);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Müzik & Kültür kaydı kaldırıldı.');
     },
-    [showToast]
+    [cultureStories, reportSaveFailure, showToast]
   );
 
   const handleUpdateAboutConfig = useCallback(
-    (next: AboutConfig) => {
+    async (next: AboutConfig): Promise<boolean> => {
+      const prevAbout = aboutConfig;
       setAboutConfig(next);
-      void saveAppSettingDoc('aboutConfig', next as unknown as Record<string, unknown>);
+      const res = await saveAppSettingDoc('aboutConfig', next as unknown as Record<string, unknown>);
+      if (!res.ok) {
+        setAboutConfig(prevAbout);
+        reportSaveFailure(res);
+        return false;
+      }
       showToast('Dernek Hakkında sayfası güncellendi.');
+      return true;
     },
-    [showToast]
+    [aboutConfig, reportSaveFailure, showToast]
   );
 
   const handleAddImportantPhone = useCallback(
-    (phone: Omit<ImportantPhone, 'id'>) => {
+    async (phone: Omit<ImportantPhone, 'id'>) => {
+      const prevPhones = importantPhones;
       const entry: ImportantPhone = { ...phone, id: `phone-${Date.now()}` };
       setImportantPhones((prev) => [entry, ...prev]);
-      void savePublicCatalogDoc('importantPhones', entry.id!, entry as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'importantPhones',
+        entry.id!,
+        entry as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setImportantPhones(prevPhones);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`"${phone.unit}" telefon rehberine eklendi.`);
     },
-    [showToast]
+    [importantPhones, reportSaveFailure, showToast]
   );
 
   const handleUpdateImportantPhone = useCallback(
-    (updated: ImportantPhone) => {
+    async (updated: ImportantPhone) => {
+      const prevPhones = importantPhones;
       const targetKey = updated.id || updated.unit;
+      const docId = updated.id || sanitizeFirestoreId(updated.unit);
+      const nextPhone: ImportantPhone = { ...updated, id: docId };
       setImportantPhones((prev) =>
-        prev.map((row) => ((row.id || row.unit) === targetKey ? { ...row, ...updated } : row))
+        prev.map((row) => ((row.id || row.unit) === targetKey ? { ...row, ...nextPhone } : row))
       );
-      if (updated.id) {
-        void savePublicCatalogDoc(
-          'importantPhones',
-          updated.id,
-          updated as unknown as Record<string, unknown>
-        );
+      const res = await savePublicCatalogDoc(
+        'importantPhones',
+        docId,
+        nextPhone as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setImportantPhones(prevPhones);
+        reportSaveFailure(res);
+        return;
       }
       showToast(`"${updated.unit}" telefon kaydı güncellendi.`);
     },
-    [showToast]
+    [importantPhones, reportSaveFailure, showToast]
   );
 
   const handleDeleteImportantPhone = useCallback(
-    (idOrUnit: string) => {
+    async (idOrUnit: string) => {
+      const prevPhones = importantPhones;
       const target = importantPhones.find((row) => (row.id || row.unit) === idOrUnit);
       setImportantPhones((prev) => prev.filter((row) => (row.id || row.unit) !== idOrUnit));
       if (target?.id) {
-        void deleteCollectionDoc('importantPhones', target.id);
+        const res = await deleteCollectionDoc('importantPhones', target.id);
+        if (!res.ok) {
+          setImportantPhones(prevPhones);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Telefon kaydı silindi.');
     },
-    [importantPhones, showToast]
+    [importantPhones, reportSaveFailure, showToast]
   );
 
   const handleSubmitRequest = useCallback(
@@ -2569,14 +2946,20 @@ export default function App() {
   }, []);
 
   const handleUpdateMemberStatus = useCallback(
-    (memberId: string, nextStatus: 'Aktif' | 'Onaylandı' | 'Onay Bekliyor') => {
+    async (memberId: string, nextStatus: 'Aktif' | 'Onaylandı' | 'Onay Bekliyor') => {
+      const prevMembers = members;
       const target = members.find((m) => m.id === memberId);
       if (!target || target.status === nextStatus) return;
 
       setMembers((prev) =>
         prev.map((m) => (m.id === memberId ? { ...m, status: nextStatus } : m))
       );
-      void updateMemberStatusByAdmin(target, nextStatus);
+      const res = await updateMemberStatusByAdmin(target, nextStatus);
+      if (!res.ok) {
+        setMembers(prevMembers);
+        reportSaveFailure(res);
+        return;
+      }
 
       const targetDigits = target.phone.replace(/\D/g, '');
       setSession((prev) => {
@@ -2603,7 +2986,7 @@ export default function App() {
         );
       }
     },
-    [members, sendWelcomeNotification, showToast]
+    [members, reportSaveFailure, sendWelcomeNotification, showToast]
   );
 
   const handleToggleMemberStatus = useCallback(
@@ -2614,13 +2997,14 @@ export default function App() {
         target.status === 'Aktif' || target.status === 'Onaylandı'
           ? 'Onay Bekliyor'
           : 'Onaylandı';
-      handleUpdateMemberStatus(memberId, nextStatus);
+      void handleUpdateMemberStatus(memberId, nextStatus);
     },
     [handleUpdateMemberStatus, members]
   );
 
   const handleApproveAnnouncement = useCallback(
-    (annId: string) => {
+    async (annId: string) => {
+      const prevAnns = announcements;
       const target = announcements.find((a) => a.id === annId);
       const nowMs = Date.now();
       const updatedTarget = target
@@ -2648,11 +3032,16 @@ export default function App() {
         )
       );
       if (updatedTarget) {
-        void saveCollectionDoc(
+        const res = await saveCollectionDoc(
           'announcements',
           annId,
           updatedTarget as unknown as Record<string, unknown>
         );
+        if (!res.ok) {
+          setAnnouncements(prevAnns);
+          reportSaveFailure(res);
+          return;
+        }
         const catLabel = getAnnouncementCategoryLabel(updatedTarget.category);
         const notif: AppNotification = {
           id: `not-${nowMs}`,
@@ -2668,11 +3057,12 @@ export default function App() {
       }
       showToast('Onaylandı, yayına alındı ve bildirimlere iletildi.');
     },
-    [announcements, showToast]
+    [announcements, reportSaveFailure, showToast]
   );
 
   const handleRejectAnnouncement = useCallback(
-    (annId: string) => {
+    async (annId: string) => {
+      const prevAnns = announcements;
       const target = announcements.find((a) => a.id === annId);
       setAnnouncements((prev) =>
         prev.map((a) =>
@@ -2680,19 +3070,25 @@ export default function App() {
         )
       );
       if (target) {
-        void saveCollectionDoc('announcements', annId, {
+        const res = await saveCollectionDoc('announcements', annId, {
           ...(target as unknown as Record<string, unknown>),
           approvalStatus: 'rejected',
           published: false,
         });
+        if (!res.ok) {
+          setAnnouncements(prevAnns);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Talep reddedildi.');
     },
-    [announcements, showToast]
+    [announcements, reportSaveFailure, showToast]
   );
 
   const handleRevertAnnouncement = useCallback(
-    (annId: string) => {
+    async (annId: string) => {
+      const prevAnns = announcements;
       const target = announcements.find((a) => a.id === annId);
       setAnnouncements((prev) =>
         prev.map((a) =>
@@ -2700,19 +3096,25 @@ export default function App() {
         )
       );
       if (target) {
-        void saveCollectionDoc('announcements', annId, {
+        const res = await saveCollectionDoc('announcements', annId, {
           ...(target as unknown as Record<string, unknown>),
           approvalStatus: 'pending',
           published: false,
         });
+        if (!res.ok) {
+          setAnnouncements(prevAnns);
+          reportSaveFailure(res);
+          return;
+        }
       }
       showToast('Talep tekrar onay bekleyenler listesine alındı.');
     },
-    [announcements, showToast]
+    [announcements, reportSaveFailure, showToast]
   );
 
   const handleToggleAnnouncementPublish = useCallback(
-    (annId: string) => {
+    async (annId: string) => {
+      const prevAnns = announcements;
       const target = announcements.find((a) => a.id === annId);
       const nowMs = Date.now();
       const willPublish = target ? !target.published && target.approvalStatus === 'approved' : false;
@@ -2730,11 +3132,16 @@ export default function App() {
         )
       );
       if (target) {
-        void saveCollectionDoc('announcements', annId, {
+        const res = await saveCollectionDoc('announcements', annId, {
           ...(target as unknown as Record<string, unknown>),
           published: !target.published,
           ...(willPublish ? { createdAt: 'Şimdi', createdTimestamp: nowMs } : {}),
         });
+        if (!res.ok) {
+          setAnnouncements(prevAnns);
+          reportSaveFailure(res);
+          return;
+        }
       }
       if (target && willPublish) {
         const catLabel = getAnnouncementCategoryLabel(target.category);
@@ -2752,20 +3159,27 @@ export default function App() {
       }
       showToast('Yayın durumu güncellendi.');
     },
-    [announcements, showToast]
+    [announcements, reportSaveFailure, showToast]
   );
 
   const handleDeleteAnnouncement = useCallback(
-    (annId: string) => {
+    async (annId: string) => {
+      const prevAnns = announcements;
       setAnnouncements((prev) => prev.filter((a) => a.id !== annId));
-      void deleteCollectionDoc('announcements', annId);
+      const res = await deleteCollectionDoc('announcements', annId);
+      if (!res.ok) {
+        setAnnouncements(prevAnns);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Kayıt silindi.');
     },
-    [showToast]
+    [announcements, reportSaveFailure, showToast]
   );
 
   const handleCreateAnnouncement = useCallback(
-    (payload: Omit<AnnouncementItem, 'id' | 'createdAt'>) => {
+    async (payload: Omit<AnnouncementItem, 'id' | 'createdAt'>) => {
+      const prevAnns = announcements;
       const nowMs = Date.now();
       const newAnn: AnnouncementItem = {
         ...payload,
@@ -2774,7 +3188,16 @@ export default function App() {
         createdTimestamp: nowMs,
       };
       setAnnouncements((prev) => sortAnnouncementsNewestFirst([newAnn, ...prev]));
-      void saveCollectionDoc('announcements', newAnn.id, newAnn as unknown as Record<string, unknown>);
+      const res = await saveCollectionDoc(
+        'announcements',
+        newAnn.id,
+        newAnn as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setAnnouncements(prevAnns);
+        reportSaveFailure(res);
+        return;
+      }
       if (newAnn.published && newAnn.approvalStatus === 'approved') {
         const catLabel = getAnnouncementCategoryLabel(newAnn.category);
         const notif: AppNotification = {
@@ -2791,11 +3214,12 @@ export default function App() {
       }
       showToast('Yeni duyuru yayınlandı ve bildirimlere eklendi.');
     },
-    [showToast]
+    [announcements, reportSaveFailure, showToast]
   );
 
   const handleApproveOrderPayment = useCallback(
-    (orderId: string) => {
+    async (orderId: string) => {
+      const prevOrders = orders;
       const target = orders.find((o) => o.id === orderId);
       const updated = target
         ? {
@@ -2816,7 +3240,12 @@ export default function App() {
         )
       );
       if (updated) {
-        void updateOrderWithMirror(updated);
+        const res = await updateOrderWithMirror(updated);
+        if (!res.ok) {
+          setOrders(prevOrders);
+          reportSaveFailure(res);
+          return;
+        }
         const notif: AppNotification = {
           id: `not-${Date.now()}`,
           title: `${orderId} Havale/EFT Ödemesi Onaylandı`,
@@ -2832,11 +3261,12 @@ export default function App() {
       }
       showToast(`${orderId} Havale/EFT ödemesi onaylandı, sipariş hazırlanıyor.`);
     },
-    [orders, showToast]
+    [orders, reportSaveFailure, showToast]
   );
 
   const handleAdvanceOrderStatus = useCallback(
-    (orderId: string) => {
+    async (orderId: string) => {
+      const prevOrders = orders;
       const target = orders.find((o) => o.id === orderId);
       if (!target || target.status === 'İptal Edildi') return;
 
@@ -2857,7 +3287,12 @@ export default function App() {
         status: nextStatus,
       };
       setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
-      void updateOrderWithMirror(updated);
+      const res = await updateOrderWithMirror(updated);
+      if (!res.ok) {
+        setOrders(prevOrders);
+        reportSaveFailure(res);
+        return;
+      }
       const notif: AppNotification = {
         id: `not-${Date.now()}`,
         title: `Sipariş Güncellemesi (${orderId})`,
@@ -2872,11 +3307,12 @@ export default function App() {
       void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       showToast(`${orderId} durumu: ${nextStatus}`);
     },
-    [orders, showToast]
+    [orders, reportSaveFailure, showToast]
   );
 
   const handleRevertOrderStatus = useCallback(
-    (orderId: string) => {
+    async (orderId: string) => {
+      const prevOrders = orders;
       const target = orders.find((o) => o.id === orderId);
       if (!target) return;
 
@@ -2908,7 +3344,12 @@ export default function App() {
         paymentVerified: nextVerified,
       };
       setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
-      void updateOrderWithMirror(updated);
+      const res = await updateOrderWithMirror(updated);
+      if (!res.ok) {
+        setOrders(prevOrders);
+        reportSaveFailure(res);
+        return;
+      }
 
       const notif: AppNotification = {
         id: `not-${Date.now()}`,
@@ -2924,17 +3365,23 @@ export default function App() {
       void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       showToast(`${orderId} geri alındı: ${prevStatus}`);
     },
-    [orders, showToast]
+    [orders, reportSaveFailure, showToast]
   );
 
   const handleCancelOrder = useCallback(
-    (orderId: string) => {
+    async (orderId: string) => {
+      const prevOrders = orders;
       const target = orders.find((o) => o.id === orderId);
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? { ...o, status: 'İptal Edildi' } : o))
       );
       if (target) {
-        void updateOrderWithMirror({ ...target, status: 'İptal Edildi' });
+        const res = await updateOrderWithMirror({ ...target, status: 'İptal Edildi' });
+        if (!res.ok) {
+          setOrders(prevOrders);
+          reportSaveFailure(res);
+          return;
+        }
       }
       const notif: AppNotification = {
         id: `not-${Date.now()}`,
@@ -2950,157 +3397,279 @@ export default function App() {
       void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       showToast(`${orderId} numaralı sipariş iptal edildi.`);
     },
-    [orders, showToast]
+    [orders, reportSaveFailure, showToast]
   );
 
-  const handleSync405Schedule = useCallback(() => {
+  const handleSync405Schedule = useCallback(async () => {
+    const prevBus = busSchedules;
     setBusSchedules(INITIAL_BUS_SCHEDULES);
-    INITIAL_BUS_SCHEDULES.forEach((row) => {
-      void savePublicCatalogDoc('busSchedules', row.id, row as unknown as Record<string, unknown>);
-    });
+    const results = await Promise.all(
+      INITIAL_BUS_SCHEDULES.map((row) =>
+        savePublicCatalogDoc('busSchedules', row.id, row as unknown as Record<string, unknown>)
+      )
+    );
+    const failed = results.find((r) => !r.ok);
+    if (failed) {
+      setBusSchedules(prevBus);
+      reportSaveFailure(failed);
+      return;
+    }
     showToast('ABB 405 Akçatur–Tekel–Pozantı sefer saatleri resmi tarife ile güncellendi.');
-  }, [showToast]);
+  }, [busSchedules, reportSaveFailure, showToast]);
 
   const handleAddBusSchedule = useCallback(
-    (row: Omit<BusScheduleRow, 'id'>) => {
+    async (row: Omit<BusScheduleRow, 'id'>) => {
+      const prevBus = busSchedules;
       const entry: BusScheduleRow = { ...row, id: `bus-${Date.now()}` };
       setBusSchedules((prev) => [...prev, entry]);
-      void savePublicCatalogDoc('busSchedules', entry.id, entry as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'busSchedules',
+        entry.id,
+        entry as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setBusSchedules(prevBus);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Yeni ulaşım seferi eklendi.');
     },
-    [showToast]
+    [busSchedules, reportSaveFailure, showToast]
   );
 
   const handleUpdateBusSchedule = useCallback(
-    (updated: BusScheduleRow) => {
+    async (updated: BusScheduleRow) => {
+      const prevBus = busSchedules;
       setBusSchedules((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-      void savePublicCatalogDoc('busSchedules', updated.id, updated as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'busSchedules',
+        updated.id,
+        updated as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setBusSchedules(prevBus);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Ulaşım saati güncellendi.');
     },
-    [showToast]
+    [busSchedules, reportSaveFailure, showToast]
   );
 
   const handleDeleteBusSchedule = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      const prevBus = busSchedules;
       setBusSchedules((prev) => prev.filter((b) => b.id !== id));
-      void deleteCollectionDoc('busSchedules', id);
+      const res = await deleteCollectionDoc('busSchedules', id);
+      if (!res.ok) {
+        setBusSchedules(prevBus);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Sefer listeden kaldırıldı.');
     },
-    [showToast]
+    [busSchedules, reportSaveFailure, showToast]
   );
 
   const handleAddDolmusStop = useCallback(
-    (stop: Omit<DolmusStopRecord, 'id'>) => {
+    async (stop: Omit<DolmusStopRecord, 'id'>): Promise<boolean> => {
+      const prevStops = dolmusStops;
       const entry: DolmusStopRecord = { ...stop, id: `dolmus-${Date.now()}` };
       setDolmusStops((prev) => [...prev, entry]);
-      void savePublicCatalogDoc('dolmusStops', entry.id, entry as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'dolmusStops',
+        entry.id,
+        entry as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setDolmusStops(prevStops);
+        reportSaveFailure(res);
+        return false;
+      }
       showToast(`${stop.stopName} durak listesine eklendi.`);
+      return true;
     },
-    [showToast]
+    [dolmusStops, reportSaveFailure, showToast]
   );
 
   const handleUpdateDolmusStop = useCallback(
-    (updated: DolmusStopRecord) => {
+    async (updated: DolmusStopRecord): Promise<boolean> => {
+      const prevStops = dolmusStops;
       setDolmusStops((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
-      void savePublicCatalogDoc('dolmusStops', updated.id, updated as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'dolmusStops',
+        updated.id,
+        updated as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setDolmusStops(prevStops);
+        reportSaveFailure(res);
+        return false;
+      }
       showToast(`${updated.stopName} bilgileri güncellendi.`);
+      return true;
     },
-    [showToast]
+    [dolmusStops, reportSaveFailure, showToast]
   );
 
   const handleDeleteDolmusStop = useCallback(
-    (id: string) => {
+    async (id: string): Promise<boolean> => {
+      const prevStops = dolmusStops;
       setDolmusStops((prev) => prev.filter((d) => d.id !== id));
-      void deleteCollectionDoc('dolmusStops', id);
+      const res = await deleteCollectionDoc('dolmusStops', id);
+      if (!res.ok) {
+        setDolmusStops(prevStops);
+        reportSaveFailure(res);
+        return false;
+      }
       showToast('Dolmuş durağı kaldırıldı.');
+      return true;
     },
-    [showToast]
+    [dolmusStops, reportSaveFailure, showToast]
   );
 
   const handleAddAdBanner = useCallback(
-    (ad: Omit<AdBannerItem, 'id'>) => {
+    async (ad: Omit<AdBannerItem, 'id'>) => {
+      const prevAds = adBanners;
       const entry: AdBannerItem = { ...ad, id: `ad-${Date.now()}` };
       setAdBanners((prev) => [entry, ...prev]);
-      void savePublicCatalogDoc('adBanners', entry.id, entry as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'adBanners',
+        entry.id,
+        entry as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setAdBanners(prevAds);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`${ad.sponsorName} sponsor reklamı yayınlandı.`);
     },
-    [showToast]
+    [adBanners, reportSaveFailure, showToast]
   );
 
   const handleUpdateAdBanner = useCallback(
-    (updated: AdBannerItem) => {
+    async (updated: AdBannerItem) => {
+      const prevAds = adBanners;
       setAdBanners((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-      void savePublicCatalogDoc('adBanners', updated.id, updated as unknown as Record<string, unknown>);
+      const res = await savePublicCatalogDoc(
+        'adBanners',
+        updated.id,
+        updated as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setAdBanners(prevAds);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`${updated.sponsorName} reklamı güncellendi.`);
     },
-    [showToast]
+    [adBanners, reportSaveFailure, showToast]
   );
 
   const handleDeleteAdBanner = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      const prevAds = adBanners;
       setAdBanners((prev) => prev.filter((a) => a.id !== id));
-      void deleteCollectionDoc('adBanners', id);
+      const res = await deleteCollectionDoc('adBanners', id);
+      if (!res.ok) {
+        setAdBanners(prevAds);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Sponsor reklamı kaldırıldı.');
     },
-    [showToast]
+    [adBanners, reportSaveFailure, showToast]
   );
 
   const handleAddPromoSlide = useCallback(
-    (slide: Omit<PromoSlide, 'id'>) => {
+    async (slide: Omit<PromoSlide, 'id'>) => {
+      const prevSlides = promoSlides;
       const isPublished = slide.published !== false;
       const entry: PromoSlide = { ...slide, published: isPublished, id: `slide-${Date.now()}` };
       setPromoSlides((prev) => [entry, ...prev]);
-      void saveCollectionDoc('promoSlides', entry.id, entry as unknown as Record<string, unknown>);
+      const res = await saveCollectionDoc(
+        'promoSlides',
+        entry.id,
+        entry as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setPromoSlides(prevSlides);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(
         isPublished
           ? `"${slide.title}" reklamı ana sayfada yayınlandı.`
           : `"${slide.title}" reklam taslak olarak kaydedildi.`
       );
     },
-    [showToast]
+    [promoSlides, reportSaveFailure, showToast]
   );
 
   const handleUpdatePromoSlide = useCallback(
-    (updated: PromoSlide) => {
+    async (updated: PromoSlide) => {
+      const prevSlides = promoSlides;
       setPromoSlides((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-      void saveCollectionDoc('promoSlides', updated.id, updated as unknown as Record<string, unknown>);
+      const res = await saveCollectionDoc(
+        'promoSlides',
+        updated.id,
+        updated as unknown as Record<string, unknown>
+      );
+      if (!res.ok) {
+        setPromoSlides(prevSlides);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(`"${updated.title}" reklam içeriği güncellendi.`);
     },
-    [showToast]
+    [promoSlides, reportSaveFailure, showToast]
   );
 
   const handleTogglePromoSlidePublish = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      const prevSlides = promoSlides;
       const target = promoSlides.find((s) => s.id === id);
       if (!target) return;
       const nextPublished = !(target.published !== false);
       setPromoSlides((prev) =>
         prev.map((s) => (s.id === id ? { ...s, published: nextPublished } : s))
       );
-      void saveCollectionDoc('promoSlides', id, {
+      const res = await saveCollectionDoc('promoSlides', id, {
         ...(target as unknown as Record<string, unknown>),
         published: nextPublished,
       });
+      if (!res.ok) {
+        setPromoSlides(prevSlides);
+        reportSaveFailure(res);
+        return;
+      }
       showToast(
         nextPublished
           ? `"${target.title}" reklamı tekrar yayına alındı.`
           : `"${target.title}" reklamı yayından kaldırıldı.`
       );
     },
-    [promoSlides, showToast]
+    [promoSlides, reportSaveFailure, showToast]
   );
 
   const handleDeletePromoSlide = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      const prevSlides = promoSlides;
       setPromoSlides((prev) => prev.filter((s) => s.id !== id));
-      void deleteCollectionDoc('promoSlides', id);
+      const res = await deleteCollectionDoc('promoSlides', id);
+      if (!res.ok) {
+        setPromoSlides(prevSlides);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Reklam bannerı tamamen silindi.');
     },
-    [showToast]
+    [promoSlides, reportSaveFailure, showToast]
   );
 
   const handleSendOrScheduleNotification = useCallback(
-    (payload: {
+    async (payload: {
       title: string;
       detail: string;
       targetTab: NavTab;
@@ -3108,6 +3677,8 @@ export default function App() {
       scheduledDate?: string;
       scheduledTime?: string;
     }) => {
+      const prevScheduled = scheduledNotifications;
+      const prevNotifs = notifications;
       const nowMs = Date.now();
       const nowLabel = formatTurkishTimestamp(new Date(nowMs));
       const isoTarget =
@@ -3137,11 +3708,16 @@ export default function App() {
       };
 
       setScheduledNotifications((prev) => [record, ...prev]);
-      void saveCollectionDoc(
+      const schedRes = await saveCollectionDoc(
         'scheduledNotifications',
         record.id,
         record as unknown as Record<string, unknown>
       );
+      if (!schedRes.ok) {
+        setScheduledNotifications(prevScheduled);
+        reportSaveFailure(schedRes);
+        return;
+      }
 
       if (sendImmediately) {
         const notif: AppNotification = {
@@ -3154,28 +3730,43 @@ export default function App() {
           isBroadcast: payload.targetTab !== 'dashboard',
         };
         setNotifications((prev) => [notif, ...prev]);
-        void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
+        const notifRes = await saveCollectionDoc(
+          'notifications',
+          notif.id,
+          notif as unknown as Record<string, unknown>
+        );
+        if (!notifRes.ok) {
+          setNotifications(prevNotifs);
+          reportSaveFailure(notifRes);
+          return;
+        }
         showToast('Bildirim tüm üyelere ve telefon bildirim ekranına gönderildi.');
       } else {
         showToast(`Bildirim ${scheduledLabel} için zamanlandı.`);
       }
     },
-    [showToast]
+    [notifications, reportSaveFailure, scheduledNotifications, showToast]
   );
 
   const handleTriggerScheduledNow = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      const prevScheduled = scheduledNotifications;
       const target = scheduledNotifications.find((s) => s.id === id);
       if (!target || target.status === 'Gönderildi') return;
       const nowLabel = formatTurkishTimestamp(new Date());
       setScheduledNotifications((prev) =>
         prev.map((s) => (s.id === id ? { ...s, status: 'Gönderildi', sentAt: nowLabel } : s))
       );
-      void saveCollectionDoc('scheduledNotifications', id, {
+      const res = await saveCollectionDoc('scheduledNotifications', id, {
         ...(target as unknown as Record<string, unknown>),
         status: 'Gönderildi',
         sentAt: nowLabel,
       });
+      if (!res.ok) {
+        setScheduledNotifications(prevScheduled);
+        reportSaveFailure(res);
+        return;
+      }
       const notif: AppNotification = {
         id: `not-sched-now-${Date.now()}`,
         title: target.title,
@@ -3189,34 +3780,49 @@ export default function App() {
       void saveCollectionDoc('notifications', notif.id, notif as unknown as Record<string, unknown>);
       showToast(`"${target.title}" bildirimi hemen gönderildi.`);
     },
-    [scheduledNotifications, showToast]
+    [reportSaveFailure, scheduledNotifications, showToast]
   );
 
   const handleDeleteScheduledNotification = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      const prevScheduled = scheduledNotifications;
       setScheduledNotifications((prev) => prev.filter((s) => s.id !== id));
-      void deleteCollectionDoc('scheduledNotifications', id);
+      const res = await deleteCollectionDoc('scheduledNotifications', id);
+      if (!res.ok) {
+        setScheduledNotifications(prevScheduled);
+        reportSaveFailure(res);
+        return;
+      }
       cancelNativeScheduledNotification(id).catch(() => undefined);
       showToast('Bildirim kaydı kaldırıldı.');
     },
-    [showToast]
+    [reportSaveFailure, scheduledNotifications, showToast]
   );
 
   const handleUpdateDailyNotificationConfig = useCallback(
-    (next: DailyNotificationConfig) => {
+    async (next: DailyNotificationConfig): Promise<boolean> => {
+      const prevConfig = dailyNotificationConfig;
       const normalized = normalizeDailyNotificationConfig(next);
       setDailyNotificationConfig(normalized);
-      void saveAppSettingDoc(
+      syncLocalStorageSetting('sihli-daily-notif-config-v1', normalized);
+      const res = await saveAppSettingDoc(
         'dailyNotificationConfig',
         normalized as unknown as Record<string, unknown>
       );
+      if (!res.ok) {
+        setDailyNotificationConfig(prevConfig);
+        syncLocalStorageSetting('sihli-daily-notif-config-v1', prevConfig);
+        reportSaveFailure(res);
+        return false;
+      }
       showToast(
         normalized.enabled
           ? `Günlük otomatik bildirim saatleri güncellendi (${normalized.slot1Time}, ${normalized.slot2Time}, ${normalized.slot3Time}).`
           : 'Günlük otomatik bildirimler duraklatıldı.'
       );
+      return true;
     },
-    [showToast]
+    [dailyNotificationConfig, reportSaveFailure, showToast]
   );
 
   useEffect(() => {

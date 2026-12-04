@@ -7,6 +7,7 @@ import { getOrCreateUser } from '../db/users.ts';
 export const ADMIN_EMAILS = new Set([
   'serafettindogan001@gmail.com',
   'serafettindoantoplanti@gmail.com',
+  'gaunmt21@gmail.com',
   'yonetici@sihli.org',
 ]);
 
@@ -143,7 +144,8 @@ export const requireSession = async (
       isAdmin ? 'admin' : 'member'
     ).catch(() => undefined);
     return next();
-  } catch {
+  } catch (error) {
+    console.error('Error verifying session token:', error);
     return res.status(401).json({ error: 'Unauthorized: Invalid session token' });
   }
 };

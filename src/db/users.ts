@@ -1,5 +1,17 @@
-import { db } from './index.ts';
+import { db, isSqlConfigured } from './index.ts';
 import { users } from './schema.ts';
+
+interface InMemoryUser {
+  id: number;
+  uid: string;
+  email: string;
+  displayName: string | null;
+  role: string;
+  createdAt: Date;
+}
+
+const memoryUsers = new Map<string, InMemoryUser>();
+let nextMemoryUserId = 1;
 
 export async function getOrCreateUser(
   uid: string,
@@ -7,6 +19,26 @@ export async function getOrCreateUser(
   displayName?: string | null,
   role = 'member'
 ) {
+  if (!isSqlConfigured) {
+    const existing = memoryUsers.get(uid);
+    if (existing) {
+      existing.email = email;
+      if (displayName) existing.displayName = displayName;
+      existing.role = role;
+      return existing;
+    }
+    const created: InMemoryUser = {
+      id: nextMemoryUserId++,
+      uid,
+      email,
+      displayName: displayName || null,
+      role,
+      createdAt: new Date(),
+    };
+    memoryUsers.set(uid, created);
+    return created;
+  }
+
   try {
     const result = await db
       .insert(users)
@@ -34,6 +66,10 @@ export async function getOrCreateUser(
 }
 
 export async function getUsers() {
+  if (!isSqlConfigured) {
+    return Array.from(memoryUsers.values());
+  }
+
   try {
     return await db.select().from(users);
   } catch (error) {

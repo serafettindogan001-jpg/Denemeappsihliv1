@@ -2,9 +2,9 @@ import { Capacitor } from '@capacitor/core';
 import { auth } from '../firebase';
 
 export const WEB_APP_ORIGIN =
-  'https://ais-dev-264wpnam62n2ypcxdpz7qm-227657462803.europe-west2.run.app';
+  'https://ais-dev-beaffmljlhekxzrxo7wsis-810987342812.europe-west2.run.app';
 export const SHARED_WEB_APP_ORIGIN =
-  'https://ais-pre-264wpnam62n2ypcxdpz7qm-227657462803.europe-west2.run.app';
+  'https://ais-pre-beaffmljlhekxzrxo7wsis-810987342812.europe-west2.run.app';
 
 const ENV_API_BASE = (() => {
   try {
@@ -68,11 +68,19 @@ async function resolveApiBase(): Promise<string | null> {
   return resolvingNativeApiPromise;
 }
 
+const API_TOKEN_STORAGE_KEY = 'sihli-api-token-v1';
+
 let memorySessionToken: string | null = (() => {
   try {
-    return typeof window !== 'undefined'
-      ? window.sessionStorage.getItem('sihli-api-token-v1')
-      : null;
+    if (typeof window === 'undefined') return null;
+    const fromLocal = window.localStorage.getItem(API_TOKEN_STORAGE_KEY);
+    if (fromLocal) return fromLocal;
+    const fromSession = window.sessionStorage.getItem(API_TOKEN_STORAGE_KEY);
+    if (fromSession) {
+      window.localStorage.setItem(API_TOKEN_STORAGE_KEY, fromSession);
+      return fromSession;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -83,9 +91,11 @@ export function setApiSessionToken(token: string | null): void {
   try {
     if (typeof window !== 'undefined') {
       if (token) {
-        window.sessionStorage.setItem('sihli-api-token-v1', token);
+        window.localStorage.setItem(API_TOKEN_STORAGE_KEY, token);
+        window.sessionStorage.setItem(API_TOKEN_STORAGE_KEY, token);
       } else {
-        window.sessionStorage.removeItem('sihli-api-token-v1');
+        window.localStorage.removeItem(API_TOKEN_STORAGE_KEY);
+        window.sessionStorage.removeItem(API_TOKEN_STORAGE_KEY);
       }
     }
   } catch {
@@ -93,12 +103,27 @@ export function setApiSessionToken(token: string | null): void {
   }
 }
 
-export async function getActiveAuthToken(): Promise<string | null> {
+export async function getActiveAuthToken(forceRefresh = false): Promise<string | null> {
+  try {
+    await auth.authStateReady();
+  } catch {
+    // Ignore auth readiness failure and fall back to stored token
+  }
   if (auth.currentUser) {
     try {
-      return await auth.currentUser.getIdToken();
+      const idToken = await auth.currentUser.getIdToken(forceRefresh);
+      if (idToken) return idToken;
     } catch {
       // Fallback to signed session token
+    }
+  }
+  if (!memorySessionToken && typeof window !== 'undefined') {
+    try {
+      memorySessionToken =
+        window.localStorage.getItem(API_TOKEN_STORAGE_KEY) ||
+        window.sessionStorage.getItem(API_TOKEN_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
     }
   }
   return memorySessionToken;
@@ -139,25 +164,39 @@ export async function apiRequest<T = unknown>(
     };
   }
 
-  const headers: Record<string, string> = {};
-  if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-  const token = await getActiveAuthToken();
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  } else if (options.requireToken) {
-    return { ok: false, status: 401, error: 'Oturum doğrulaması gerekli.' };
-  }
-
-  try {
-    const resp = await fetch(`${apiBase}${path}`, {
+  const executeFetch = async (token: string | null): Promise<Response> => {
+    const headers: Record<string, string> = {};
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    return fetch(`${apiBase}${path}`, {
       method: options.method || 'GET',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       cache: 'no-store',
       redirect: 'error',
     });
+  };
+
+  let token = await getActiveAuthToken(false);
+  if (!token && options.requireToken) {
+    return { ok: false, status: 401, error: 'Oturum doğrulaması gerekli.' };
+  }
+
+  try {
+    let resp = await executeFetch(token);
+    if (resp.status === 401 && options.requireToken && auth.currentUser) {
+      const refreshed = await getActiveAuthToken(true);
+      if (refreshed && refreshed !== token) {
+        token = refreshed;
+        resp = await executeFetch(token);
+      } else if (memorySessionToken && memorySessionToken !== token) {
+        resp = await executeFetch(memorySessionToken);
+      }
+    }
 
     const text = await resp.text();
     let parsed: Record<string, unknown> | undefined;

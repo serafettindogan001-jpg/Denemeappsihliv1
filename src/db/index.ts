@@ -1,4 +1,4 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
 
@@ -6,7 +6,12 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
-export const createPool = () => {
+export const isSqlConfigured = Boolean(
+  process.env.SQL_HOST && process.env.SQL_DB_NAME && process.env.SQL_USER
+);
+
+export const createPool = (): Pool | null => {
+  if (!isSqlConfigured) return null;
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
       host: process.env.SQL_HOST,
@@ -24,6 +29,28 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-const pool = createPool();
+let db: NodePgDatabase<typeof schema>;
 
-export const db = drizzle(pool, { schema });
+try {
+  const pool = createPool();
+  if (!pool) {
+    throw new Error('SQL environment variables are not configured');
+  }
+  db = drizzle(pool, { schema });
+} catch {
+  console.warn('[AI Studio] PostgreSQL not configured — using in-memory store');
+  const noOp = {
+    findMany: async () => [],
+    findFirst: async () => null,
+    findUnique: async () => null,
+    create: async (d: { data?: unknown }) => d?.data ?? {},
+    update: async (d: { data?: unknown }) => d?.data ?? {},
+    delete: async () => ({}),
+  };
+  db = new Proxy({} as NodePgDatabase<typeof schema>, {
+    get: (_target, prop) =>
+      prop === 'query' ? new Proxy({}, { get: () => noOp }) : async () => [],
+  });
+}
+
+export { db };

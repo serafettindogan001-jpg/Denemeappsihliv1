@@ -82,6 +82,10 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
+if (typeof window !== 'undefined') {
+  void testConnection();
+}
+
 export function normalizePhoneDigits(rawPhone: string): string {
   const digits = rawPhone.replace(/\D/g, '');
   if (digits.length === 12 && digits.startsWith('90')) {

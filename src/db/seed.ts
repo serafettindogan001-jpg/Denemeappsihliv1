@@ -1,7 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { PDF_LUGAT_ENTRIES } from '../data/lugatSeedData.ts';
 import { computeAuthKey, computePasswordHash, computePhoneKey } from './crypto.ts';
-import { db } from './index.ts';
+import { db, isSqlConfigured } from './index.ts';
 import {
   announcements,
   collectionItems,
@@ -29,64 +29,8 @@ const DEFAULT_10_QUESTIONS = [
   'Dernek yönetimine iletmek istediğiniz özel bir notunuz veya beklentiniz var mı?',
 ];
 
-export async function ensureSeededDatabase(): Promise<void> {
-  if (seededCheckedInProcess) return;
-  if (seedPromise) return seedPromise;
-
-  seedPromise = (async () => {
-    try {
-      const existingState = await db
-        .select()
-        .from(collectionItems)
-        .where(
-          and(
-            eq(collectionItems.collection, 'appSettings'),
-            eq(collectionItems.docId, 'seedState')
-          )
-        );
-
-      const stateData = existingState[0]?.data as
-        | { lugatPdfV3Seeded?: boolean; initialSeeded?: boolean }
-        | undefined;
-
-      if (stateData?.initialSeeded && stateData?.lugatPdfV3Seeded) {
-        seededCheckedInProcess = true;
-        return;
-      }
-
-      // Ensure 51 PDF dictionary words & remove legacy lug-1..lug-15
-      const legacyIds = Array.from({ length: 15 }, (_, idx) => `lug-${idx + 1}`);
-      await db.delete(lugatEntries).where(inArray(lugatEntries.id, legacyIds));
-
-      for (let i = 0; i < PDF_LUGAT_ENTRIES.length; i++) {
-        const entry = PDF_LUGAT_ENTRIES[i];
-        const id = entry.id || `lug-pdf-${i + 1}`;
-        await db
-          .insert(lugatEntries)
-          .values({
-            id,
-            sortOrder: i + 1,
-            word: entry.word,
-            meaning: entry.meaning,
-            example: entry.example,
-            contributor: entry.contributor || 'Yönetici',
-            approvalStatus: entry.approvalStatus || 'approved',
-          })
-          .onConflictDoUpdate({
-            target: lugatEntries.id,
-            set: {
-              sortOrder: i + 1,
-              word: entry.word,
-              meaning: entry.meaning,
-              example: entry.example,
-              contributor: entry.contributor || 'Yönetici',
-              approvalStatus: entry.approvalStatus || 'approved',
-            },
-          });
-      }
-
-      if (!stateData?.initialSeeded) {
-        const seedAnnouncements = [
+export function getInitialSeedData() {
+  const seedAnnouncements = [
           {
             id: 'ann-cenaze-1',
             category: 'cenaze',
@@ -289,28 +233,6 @@ export async function ensureSeededDatabase(): Promise<void> {
           },
         ];
 
-        for (const ann of seedAnnouncements) {
-          await db
-            .insert(announcements)
-            .values({
-              id: ann.id,
-              category: ann.category,
-              title: ann.title,
-              summary: ann.summary,
-              description: ann.description,
-              dateLabel: ann.dateLabel,
-              timeLabel: ann.timeLabel || null,
-              location: ann.location,
-              approvalStatus: ann.approvalStatus,
-              published: ann.published,
-              submittedBy: ann.submittedBy || null,
-              createdAtLabel: ann.createdAt,
-              createdTimestamp: ann.createdTimestamp,
-              data: ann,
-            })
-            .onConflictDoNothing();
-        }
-
         const seedPosts = [
           {
             id: 'post-1',
@@ -359,10 +281,6 @@ export async function ensureSeededDatabase(): Promise<void> {
             approvalStatus: 'approved',
           },
         ];
-
-        for (const p of seedPosts) {
-          await db.insert(posts).values(p).onConflictDoNothing();
-        }
 
         const seedProducts = [
           {
@@ -419,10 +337,6 @@ export async function ensureSeededDatabase(): Promise<void> {
           },
         ];
 
-        for (const prod of seedProducts) {
-          await db.insert(products).values(prod).onConflictDoNothing();
-        }
-
         const seedOrders = [
           {
             id: 'ORD-2409',
@@ -468,10 +382,6 @@ export async function ensureSeededDatabase(): Promise<void> {
           },
         ];
 
-        for (const ord of seedOrders) {
-          await db.insert(orders).values(ord).onConflictDoNothing();
-        }
-
         const seedNotifications = [
           {
             id: 'not-1',
@@ -508,10 +418,6 @@ export async function ensureSeededDatabase(): Promise<void> {
             isBroadcast: false,
           },
         ];
-
-        for (const notif of seedNotifications) {
-          await db.insert(notifications).values(notif).onConflictDoNothing();
-        }
 
         const seedMembers = [
           {
@@ -585,19 +491,6 @@ export async function ensureSeededDatabase(): Promise<void> {
             avatar: null,
           },
         ];
-
-        for (const mem of seedMembers) {
-          await db
-            .insert(members)
-            .values({
-              ...mem,
-              phoneKey: computePhoneKey(mem.phone),
-              authKey: computeAuthKey(mem.phone, '123456'),
-              passwordHash: computePasswordHash(mem.phone, '123456'),
-              readAnnouncementIds: [],
-            })
-            .onConflictDoNothing();
-        }
 
         const collectionSeeds: Array<{
           collection: string;
@@ -952,6 +845,138 @@ export async function ensureSeededDatabase(): Promise<void> {
             },
           },
         ];
+
+  return {
+    seedAnnouncements,
+    seedPosts,
+    seedProducts,
+    seedOrders,
+    seedNotifications,
+    seedMembers,
+    collectionSeeds,
+  };
+}
+
+export async function ensureSeededDatabase(): Promise<void> {
+  if (!isSqlConfigured) {
+    seededCheckedInProcess = true;
+    return;
+  }
+  if (seededCheckedInProcess) return;
+  if (seedPromise) return seedPromise;
+
+  seedPromise = (async () => {
+    try {
+      const existingState = await db
+        .select()
+        .from(collectionItems)
+        .where(
+          and(
+            eq(collectionItems.collection, 'appSettings'),
+            eq(collectionItems.docId, 'seedState')
+          )
+        );
+
+      const stateData = existingState[0]?.data as
+        | { lugatPdfV3Seeded?: boolean; initialSeeded?: boolean }
+        | undefined;
+
+      if (stateData?.initialSeeded && stateData?.lugatPdfV3Seeded) {
+        seededCheckedInProcess = true;
+        return;
+      }
+
+      const legacyIds = Array.from({ length: 15 }, (_, idx) => `lug-${idx + 1}`);
+      await db.delete(lugatEntries).where(inArray(lugatEntries.id, legacyIds));
+
+      for (let i = 0; i < PDF_LUGAT_ENTRIES.length; i++) {
+        const entry = PDF_LUGAT_ENTRIES[i];
+        const id = entry.id || `lug-pdf-${i + 1}`;
+        await db
+          .insert(lugatEntries)
+          .values({
+            id,
+            sortOrder: i + 1,
+            word: entry.word,
+            meaning: entry.meaning,
+            example: entry.example,
+            contributor: entry.contributor || 'Yönetici',
+            approvalStatus: entry.approvalStatus || 'approved',
+          })
+          .onConflictDoUpdate({
+            target: lugatEntries.id,
+            set: {
+              sortOrder: i + 1,
+              word: entry.word,
+              meaning: entry.meaning,
+              example: entry.example,
+              contributor: entry.contributor || 'Yönetici',
+              approvalStatus: entry.approvalStatus || 'approved',
+            },
+          });
+      }
+
+      if (!stateData?.initialSeeded) {
+        const {
+          seedAnnouncements,
+          seedPosts,
+          seedProducts,
+          seedOrders,
+          seedNotifications,
+          seedMembers,
+          collectionSeeds,
+        } = getInitialSeedData();
+
+        for (const ann of seedAnnouncements) {
+          await db
+            .insert(announcements)
+            .values({
+              id: ann.id,
+              category: ann.category,
+              title: ann.title,
+              summary: ann.summary,
+              description: ann.description,
+              dateLabel: ann.dateLabel,
+              timeLabel: ann.timeLabel || null,
+              location: ann.location,
+              approvalStatus: ann.approvalStatus,
+              published: ann.published,
+              submittedBy: ann.submittedBy || null,
+              createdAtLabel: ann.createdAt,
+              createdTimestamp: ann.createdTimestamp,
+              data: ann,
+            })
+            .onConflictDoNothing();
+        }
+
+        for (const p of seedPosts) {
+          await db.insert(posts).values(p).onConflictDoNothing();
+        }
+
+        for (const prod of seedProducts) {
+          await db.insert(products).values(prod).onConflictDoNothing();
+        }
+
+        for (const ord of seedOrders) {
+          await db.insert(orders).values(ord).onConflictDoNothing();
+        }
+
+        for (const notif of seedNotifications) {
+          await db.insert(notifications).values(notif).onConflictDoNothing();
+        }
+
+        for (const mem of seedMembers) {
+          await db
+            .insert(members)
+            .values({
+              ...mem,
+              phoneKey: computePhoneKey(mem.phone),
+              authKey: computeAuthKey(mem.phone, '123456'),
+              passwordHash: computePasswordHash(mem.phone, '123456'),
+              readAnnouncementIds: [],
+            })
+            .onConflictDoNothing();
+        }
 
         for (const item of collectionSeeds) {
           await db
