@@ -104,7 +104,41 @@ export function setApiSessionToken(token: string | null): void {
   }
 }
 
-export async function getActiveAuthToken(forceRefresh = false): Promise<string | null> {
+export async function getActiveAuthToken(
+  forceRefresh = false,
+  preferFirebaseIdToken = false
+): Promise<string | null> {
+  if (!memorySessionToken && typeof window !== 'undefined') {
+    try {
+      memorySessionToken =
+        window.localStorage.getItem(API_TOKEN_STORAGE_KEY) ||
+        window.sessionStorage.getItem(API_TOKEN_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  if (preferFirebaseIdToken) {
+    try {
+      await auth.authStateReady();
+    } catch {
+      // Ignore auth readiness failure
+    }
+    if (auth.currentUser) {
+      try {
+        const idToken = await auth.currentUser.getIdToken(forceRefresh);
+        if (idToken) return idToken;
+      } catch {
+        // Fallback to signed session token
+      }
+    }
+    return memorySessionToken;
+  }
+
+  if (memorySessionToken) {
+    return memorySessionToken;
+  }
+
   try {
     await auth.authStateReady();
   } catch {
@@ -115,16 +149,7 @@ export async function getActiveAuthToken(forceRefresh = false): Promise<string |
       const idToken = await auth.currentUser.getIdToken(forceRefresh);
       if (idToken) return idToken;
     } catch {
-      // Fallback to signed session token
-    }
-  }
-  if (!memorySessionToken && typeof window !== 'undefined') {
-    try {
-      memorySessionToken =
-        window.localStorage.getItem(API_TOKEN_STORAGE_KEY) ||
-        window.sessionStorage.getItem(API_TOKEN_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
+      // Ignore Firebase ID token error
     }
   }
   return memorySessionToken;
@@ -153,6 +178,7 @@ export async function apiRequest<T = unknown>(
     method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
     body?: unknown;
     requireToken?: boolean;
+    preferFirebaseIdToken?: boolean;
   } = {}
 ): Promise<ApiResult<T>> {
   const apiBase = await resolveApiBase();
@@ -190,7 +216,7 @@ export async function apiRequest<T = unknown>(
     });
   };
 
-  let token = await getActiveAuthToken(false);
+  let token = await getActiveAuthToken(false, Boolean(options.preferFirebaseIdToken));
   if (!token && options.requireToken) {
     return { ok: false, status: 401, error: 'Oturum doğrulaması gerekli.' };
   }
@@ -198,11 +224,12 @@ export async function apiRequest<T = unknown>(
   try {
     let resp = await executeFetch(token);
     if (resp.status === 401 && options.requireToken && auth.currentUser) {
-      const refreshed = await getActiveAuthToken(true);
+      const refreshed = await getActiveAuthToken(true, true);
       if (refreshed && refreshed !== token) {
         token = refreshed;
         resp = await executeFetch(token);
-      } else if (memorySessionToken && memorySessionToken !== token) {
+      }
+      if (resp.status === 401 && memorySessionToken && memorySessionToken !== token) {
         resp = await executeFetch(memorySessionToken);
       }
     }

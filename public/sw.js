@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sihli-dernek-v9';
+const CACHE_NAME = 'sihli-dernek-v11';
 const PRECACHE_ASSETS = [
   '/manifest.webmanifest',
   '/pwa-192x192.png',

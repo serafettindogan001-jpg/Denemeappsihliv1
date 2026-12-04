@@ -74,6 +74,24 @@ export function getInitialSeedData() {
             createdTimestamp: 1796020000000,
           },
           {
+            id: 'ann-dugun-12aralik',
+            category: 'dugun',
+            title: 'Zeynep Karahan & Mehmet Doğan Düğün Daveti',
+            summary: 'Karahan ve Doğan ailelerinin 12 Aralık 2026 düğün merasimine tüm hemşehrilerimiz davetlidir.',
+            description:
+              '12 Aralık 2026 Cumartesi akşamı Şıhlı Sosyal Tesisleri Düğün Salonunda gerçekleştirilecek düğün merasimimizde sizleri de aramızda görmekten mutluluk duyarız.',
+            dateLabel: '12 Aralık 2026',
+            timeLabel: '18:30 – 23:00',
+            location: 'Şıhlı Sosyal Tesisleri Düğün Salonu',
+            mapQuery: 'Sihli Sosyal Tesisleri',
+            contactName: 'Hasan Karahan',
+            contactPhone: '0535 714 28 90',
+            approvalStatus: 'approved',
+            published: true,
+            createdAt: '2 gün önce',
+            createdTimestamp: 1796015000000,
+          },
+          {
             id: 'ann-dugun-pending-1',
             category: 'dugun',
             title: 'Merve Şahin & Kemal Yıldız Nişan Merasimi',
@@ -878,42 +896,70 @@ export async function ensureSeededDatabase(): Promise<void> {
         );
 
       const stateData = existingState[0]?.data as
-        | { lugatPdfV3Seeded?: boolean; initialSeeded?: boolean }
+        | { lugatPdfV3Seeded?: boolean; initialSeeded?: boolean; dec12WeddingSeeded?: boolean }
         | undefined;
 
-      if (stateData?.initialSeeded && stateData?.lugatPdfV3Seeded) {
+      if (stateData?.initialSeeded && stateData?.lugatPdfV3Seeded && stateData?.dec12WeddingSeeded) {
         seededCheckedInProcess = true;
         return;
       }
 
-      const legacyIds = Array.from({ length: 15 }, (_, idx) => `lug-${idx + 1}`);
-      await db.delete(lugatEntries).where(inArray(lugatEntries.id, legacyIds));
+      if (!stateData?.lugatPdfV3Seeded) {
+        const legacyIds = Array.from({ length: 15 }, (_, idx) => `lug-${idx + 1}`);
+        await db.delete(lugatEntries).where(inArray(lugatEntries.id, legacyIds));
 
-      for (let i = 0; i < PDF_LUGAT_ENTRIES.length; i++) {
-        const entry = PDF_LUGAT_ENTRIES[i];
-        const id = entry.id || `lug-pdf-${i + 1}`;
-        await db
-          .insert(lugatEntries)
-          .values({
-            id,
-            sortOrder: i + 1,
-            word: entry.word,
-            meaning: entry.meaning,
-            example: entry.example,
-            contributor: entry.contributor || 'Yönetici',
-            approvalStatus: entry.approvalStatus || 'approved',
-          })
-          .onConflictDoUpdate({
-            target: lugatEntries.id,
-            set: {
+        for (let i = 0; i < PDF_LUGAT_ENTRIES.length; i++) {
+          const entry = PDF_LUGAT_ENTRIES[i];
+          const id = entry.id || `lug-pdf-${i + 1}`;
+          await db
+            .insert(lugatEntries)
+            .values({
+              id,
               sortOrder: i + 1,
               word: entry.word,
               meaning: entry.meaning,
               example: entry.example,
               contributor: entry.contributor || 'Yönetici',
               approvalStatus: entry.approvalStatus || 'approved',
-            },
-          });
+            })
+            .onConflictDoUpdate({
+              target: lugatEntries.id,
+              set: {
+                sortOrder: i + 1,
+                word: entry.word,
+                meaning: entry.meaning,
+                example: entry.example,
+                contributor: entry.contributor || 'Yönetici',
+                approvalStatus: entry.approvalStatus || 'approved',
+              },
+            });
+        }
+      }
+
+      if (stateData?.initialSeeded && !stateData?.dec12WeddingSeeded) {
+        const { seedAnnouncements } = getInitialSeedData();
+        const dec12Wedding = seedAnnouncements.find((a) => a.id === 'ann-dugun-12aralik');
+        if (dec12Wedding) {
+          await db
+            .insert(announcements)
+            .values({
+              id: dec12Wedding.id,
+              category: dec12Wedding.category,
+              title: dec12Wedding.title,
+              summary: dec12Wedding.summary,
+              description: dec12Wedding.description,
+              dateLabel: dec12Wedding.dateLabel,
+              timeLabel: dec12Wedding.timeLabel || null,
+              location: dec12Wedding.location,
+              approvalStatus: dec12Wedding.approvalStatus,
+              published: dec12Wedding.published,
+              submittedBy: dec12Wedding.submittedBy || null,
+              createdAtLabel: dec12Wedding.createdAt,
+              createdTimestamp: dec12Wedding.createdTimestamp,
+              data: dec12Wedding,
+            })
+            .onConflictDoNothing();
+        }
       }
 
       if (!stateData?.initialSeeded) {
@@ -995,6 +1041,7 @@ export async function ensureSeededDatabase(): Promise<void> {
           data: {
             initialSeeded: true,
             lugatPdfV3Seeded: true,
+            dec12WeddingSeeded: true,
             seededAt: new Date().toISOString(),
           },
         })
@@ -1004,6 +1051,7 @@ export async function ensureSeededDatabase(): Promise<void> {
             data: {
               initialSeeded: true,
               lugatPdfV3Seeded: true,
+              dec12WeddingSeeded: true,
               seededAt: new Date().toISOString(),
             },
             updatedAt: new Date(),

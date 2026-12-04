@@ -255,6 +255,23 @@ export const INITIAL_ANNOUNCEMENTS: AnnouncementItem[] = [
     createdAt: 'Dün',
   },
   {
+    id: 'ann-dugun-12aralik',
+    category: 'dugun',
+    title: 'Zeynep Karahan & Mehmet Doğan Düğün Daveti',
+    summary: 'Karahan ve Doğan ailelerinin 12 Aralık 2026 düğün merasimine tüm hemşehrilerimiz davetlidir.',
+    description:
+      '12 Aralık 2026 Cumartesi akşamı Şıhlı Sosyal Tesisleri Düğün Salonunda gerçekleştirilecek düğün merasimimizde sizleri de aramızda görmekten mutluluk duyarız.',
+    dateLabel: '12 Aralık 2026',
+    timeLabel: '18:30 – 23:00',
+    location: 'Şıhlı Sosyal Tesisleri Düğün Salonu',
+    mapQuery: 'Sihli Sosyal Tesisleri',
+    contactName: 'Hasan Karahan',
+    contactPhone: '0535 714 28 90',
+    approvalStatus: 'approved',
+    published: true,
+    createdAt: '2 gün önce',
+  },
+  {
     id: 'ann-dugun-pending-1',
     category: 'dugun',
     title: 'Merve Şahin & Kemal Yıldız Nişan Merasimi',

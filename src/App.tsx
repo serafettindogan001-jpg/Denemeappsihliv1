@@ -35,6 +35,10 @@ import {
   getAnnouncementCategoryLabel,
   sortAnnouncementsNewestFirst,
 } from './utils/text';
+import {
+  findApprovedWeddingConflict,
+  parseWeddingDateKey,
+} from './utils/weddingCalendar';
 import type {
   AboutConfig,
   AdBannerItem,
@@ -109,6 +113,7 @@ import {
   clearBackendSessionToken,
   deleteCollectionDoc,
   deleteMemberAccountRemote,
+  ensureBackendSessionFromFirebaseUser,
   fetchMemberStatus,
   saveAppSettingDoc,
   saveCollectionDoc,
@@ -121,6 +126,7 @@ import {
   subscribePublicCollections,
   syncMemberProfileSelf,
   syncMemberReadAnnouncements,
+  triggerImmediatePublicSync,
   updateAnnouncementRepliesInFirestore,
   updateMemberPasswordRemote,
   updateMemberStatusByAdmin,
@@ -467,6 +473,7 @@ export default function App() {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createDefaultMode, setCreateDefaultMode] = useState<SheetMode>('post');
   const [createPhotoOnly, setCreatePhotoOnly] = useState(false);
+  const [createInitialWeddingDate, setCreateInitialWeddingDate] = useState('');
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [cartModalOpen, setCartModalOpen] = useState(false);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
@@ -649,12 +656,17 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [dailyNotificationConfig.enabled]);
 
+  const triggeredScheduledIdsRef = useRef<Set<string>>(new Set());
+
   // Background ticker to deliver scheduled notifications when due
   useEffect(() => {
+    const canPersistScheduled = Boolean(isFirebaseAdmin || session?.role === 'admin');
     const checkDue = () => {
       const now = Date.now();
       const due = scheduledNotifications.filter((item) => {
-        if (item.status !== 'Bekliyor') return false;
+        if (item.status !== 'Bekliyor' || triggeredScheduledIdsRef.current.has(item.id)) {
+          return false;
+        }
         const ts = Date.parse(item.scheduledForIso);
         return Number.isFinite(ts) && ts <= now;
       });
@@ -662,6 +674,7 @@ export default function App() {
 
       const sentLabel = formatTurkishTimestamp(new Date());
       const dueIds = new Set(due.map((d) => d.id));
+      due.forEach((d) => triggeredScheduledIdsRef.current.add(d.id));
 
       setScheduledNotifications((prev) =>
         prev.map((item) =>
@@ -671,17 +684,39 @@ export default function App() {
         )
       );
 
-      setNotifications((prev) => [
-        ...due.map((d) => ({
-          id: `not-sched-${d.id}`,
-          title: d.title,
-          detail: d.detail,
-          timeLabel: 'Şimdi',
-          read: false,
-          targetTab: d.targetTab,
-        })),
-        ...prev,
-      ]);
+      const newNotifs: AppNotification[] = due.map((d) => ({
+        id: `not-sched-${d.id}`,
+        title: d.title,
+        detail: d.detail,
+        timeLabel: 'Şimdi',
+        read: false,
+        targetTab: d.targetTab,
+        isBroadcast: d.targetTab !== 'dashboard',
+      }));
+
+      setNotifications((prev) => {
+        const existingIds = new Set(prev.map((n) => n.id));
+        const toAdd = newNotifs.filter((n) => !existingIds.has(n.id));
+        return toAdd.length > 0 ? [...toAdd, ...prev] : prev;
+      });
+
+      if (canPersistScheduled) {
+        due.forEach((item, idx) => {
+          void saveCollectionDoc('scheduledNotifications', item.id, {
+            ...(item as unknown as Record<string, unknown>),
+            status: 'Gönderildi',
+            sentAt: sentLabel,
+          });
+          const notif = newNotifs[idx];
+          if (notif) {
+            void saveCollectionDoc(
+              'notifications',
+              notif.id,
+              notif as unknown as Record<string, unknown>
+            );
+          }
+        });
+      }
 
       setToastMessage(`Zamanlanmış bildirim yayınlandı: ${due[0].title}`);
     };
@@ -699,7 +734,7 @@ export default function App() {
       window.removeEventListener('focus', checkDue);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [scheduledNotifications]);
+  }, [isFirebaseAdmin, scheduledNotifications, session?.role]);
 
   useEffect(() => {
     if (!session || (session.role !== 'admin' && session.status === 'Onay Bekliyor')) return;
@@ -738,7 +773,13 @@ export default function App() {
 
     let cancelled = false;
     void (async () => {
-      const token = await getActiveAuthToken();
+      let token = await getActiveAuthToken();
+      if (!token && auth.currentUser) {
+        const recovered = await ensureBackendSessionFromFirebaseUser(false);
+        if (recovered) {
+          token = await getActiveAuthToken();
+        }
+      }
       if (cancelled || token) return;
       clearBackendSessionToken();
       setSession(null);
@@ -776,6 +817,7 @@ export default function App() {
           }
         }
       }
+      triggerImmediatePublicSync();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [session?.role, showToast]
@@ -784,14 +826,19 @@ export default function App() {
   const handleOpenPhotoShare = useCallback(() => {
     setCreateDefaultMode('post');
     setCreatePhotoOnly(true);
+    setCreateInitialWeddingDate('');
     setCreateModalOpen(true);
   }, []);
 
-  const handleOpenSubmission = useCallback((mode: 'wedding' | 'job' | 'volunteer') => {
-    setCreateDefaultMode(mode);
-    setCreatePhotoOnly(false);
-    setCreateModalOpen(true);
-  }, []);
+  const handleOpenSubmission = useCallback(
+    (mode: 'wedding' | 'job' | 'volunteer', preselectedDate?: string) => {
+      setCreateDefaultMode(mode);
+      setCreatePhotoOnly(false);
+      setCreateInitialWeddingDate(mode === 'wedding' ? preselectedDate || '' : '');
+      setCreateModalOpen(true);
+    },
+    []
+  );
 
   const handleLoginSuccess = useCallback(
     (
@@ -1002,7 +1049,9 @@ export default function App() {
       const adminOk = await checkIsFirebaseAdmin(user);
       setIsFirebaseAdmin(adminOk);
       if (adminOk) {
+        await ensureBackendSessionFromFirebaseUser(false);
         void seedInitialFirestoreData();
+        triggerImmediatePublicSync();
       }
     });
   }, []);
@@ -1807,12 +1856,15 @@ export default function App() {
       const prevPosts = posts;
       const target = posts.find((p) => p.id === postId);
       setPosts((prev) =>
-        prev.map((p) => (p.id === postId ? { ...p, approvalStatus: 'approved' } : p))
+        prev.map((p) =>
+          p.id === postId ? { ...p, approvalStatus: 'approved', createdAt: 'Şimdi' } : p
+        )
       );
       if (target) {
         const res = await saveCollectionDoc('posts', postId, {
           ...(target as unknown as Record<string, unknown>),
           approvalStatus: 'approved',
+          createdAt: 'Şimdi',
         });
         if (!res.ok) {
           setPosts(prevPosts);
@@ -1849,7 +1901,7 @@ export default function App() {
   );
 
   const handleSubmitWeddingRequest = useCallback(
-    (payload: {
+    async (payload: {
       title: string;
       dateLabel: string;
       timeLabel: string;
@@ -1858,6 +1910,18 @@ export default function App() {
       contactPhone: string;
       description: string;
     }) => {
+      if (!parseWeddingDateKey(payload.dateLabel)) {
+        showToast('Lütfen takvimden geçerli bir düğün tarihi seçin.');
+        return;
+      }
+      const conflict = findApprovedWeddingConflict(announcements, payload.dateLabel);
+      if (conflict) {
+        showToast(
+          `${payload.dateLabel} tarihinde onaylı bir düğün (${conflict.title}) mevcut. Aynı güne ikinci düğün eklenemez.`
+        );
+        return;
+      }
+      const prevAnns = announcements;
       const newWedding: AnnouncementItem = {
         id: `ann-dugun-${Date.now()}`,
         category: 'dugun',
@@ -1876,14 +1940,19 @@ export default function App() {
         createdTimestamp: Date.now(),
       };
       setAnnouncements((prev) => sortAnnouncementsNewestFirst([newWedding, ...prev]));
-      void saveCollectionDoc(
+      const res = await saveCollectionDoc(
         'announcements',
         newWedding.id,
         newWedding as unknown as Record<string, unknown>
       );
+      if (!res.ok) {
+        setAnnouncements(prevAnns);
+        reportSaveFailure(res);
+        return;
+      }
       showToast('Düğün tarihi yönetici onayına gönderildi.');
     },
-    [session, showToast]
+    [announcements, reportSaveFailure, session, showToast]
   );
 
   const handleSubmitJobProposal = useCallback(
@@ -3032,18 +3101,36 @@ export default function App() {
     [handleUpdateMemberStatus, members]
   );
 
+  const getNextAnnouncementTimestamp = useCallback(
+    () =>
+      Math.max(
+        Date.now(),
+        ...announcements.map((a) => (Number(a.createdTimestamp) || 0) + 1000)
+      ),
+    [announcements]
+  );
+
   const handleApproveAnnouncement = useCallback(
     async (annId: string) => {
       const prevAnns = announcements;
       const target = announcements.find((a) => a.id === annId);
-      const nowMs = Date.now();
+      if (target && target.category === 'dugun') {
+        const conflict = findApprovedWeddingConflict(announcements, target.dateLabel, annId);
+        if (conflict) {
+          showToast(
+            `${target.dateLabel} tarihinde zaten onaylı bir düğün (${conflict.title}) bulunuyor. Aynı güne ikinci düğün onaylanamaz.`
+          );
+          return;
+        }
+      }
+      const nextTs = getNextAnnouncementTimestamp();
       const updatedTarget = target
         ? {
             ...target,
             approvalStatus: 'approved' as const,
             published: true,
             createdAt: 'Şimdi',
-            createdTimestamp: nowMs,
+            createdTimestamp: nextTs,
           }
         : null;
       setAnnouncements((prev) =>
@@ -3055,7 +3142,7 @@ export default function App() {
                   approvalStatus: 'approved',
                   published: true,
                   createdAt: 'Şimdi',
-                  createdTimestamp: nowMs,
+                  createdTimestamp: nextTs,
                 }
               : a
           )
@@ -3074,7 +3161,7 @@ export default function App() {
         }
         const catLabel = getAnnouncementCategoryLabel(updatedTarget.category);
         const notif: AppNotification = {
-          id: `not-${nowMs}`,
+          id: `not-${Date.now()}`,
           title: `Yeni ${catLabel}: ${updatedTarget.title}`,
           detail: updatedTarget.summary || updatedTarget.description,
           timeLabel: 'Şimdi',
@@ -3087,7 +3174,7 @@ export default function App() {
       }
       showToast('Onaylandı, yayına alındı ve bildirimlere iletildi.');
     },
-    [announcements, reportSaveFailure, showToast]
+    [announcements, getNextAnnouncementTimestamp, reportSaveFailure, showToast]
   );
 
   const handleRejectAnnouncement = useCallback(
@@ -3146,37 +3233,57 @@ export default function App() {
     async (annId: string) => {
       const prevAnns = announcements;
       const target = announcements.find((a) => a.id === annId);
-      const nowMs = Date.now();
-      const willPublish = target ? !target.published && target.approvalStatus === 'approved' : false;
+      if (!target) return;
+      const nextPublished = !target.published;
+      const nextTs = nextPublished ? getNextAnnouncementTimestamp() : target.createdTimestamp;
+      if (target.category === 'dugun' && nextPublished) {
+        const conflict = findApprovedWeddingConflict(announcements, target.dateLabel, annId);
+        if (conflict) {
+          showToast(
+            `${target.dateLabel} tarihinde zaten yayında olan başka bir düğün (${conflict.title}) var. Aynı güne ikinci düğün yayınlanamaz.`
+          );
+          return;
+        }
+      }
       setAnnouncements((prev) =>
         sortAnnouncementsNewestFirst(
           prev.map((a) =>
             a.id === annId
               ? {
                   ...a,
-                  published: !a.published,
-                  ...(willPublish ? { createdAt: 'Şimdi', createdTimestamp: nowMs } : {}),
+                  published: nextPublished,
+                  ...(nextPublished
+                    ? {
+                        approvalStatus: 'approved' as const,
+                        createdAt: 'Şimdi',
+                        createdTimestamp: nextTs,
+                      }
+                    : {}),
                 }
               : a
           )
         )
       );
-      if (target) {
-        const res = await saveCollectionDoc('announcements', annId, {
-          ...(target as unknown as Record<string, unknown>),
-          published: !target.published,
-          ...(willPublish ? { createdAt: 'Şimdi', createdTimestamp: nowMs } : {}),
-        });
-        if (!res.ok) {
-          setAnnouncements(prevAnns);
-          reportSaveFailure(res);
-          return;
-        }
+      const res = await saveCollectionDoc('announcements', annId, {
+        ...(target as unknown as Record<string, unknown>),
+        published: nextPublished,
+        ...(nextPublished
+          ? {
+              approvalStatus: 'approved',
+              createdAt: 'Şimdi',
+              createdTimestamp: nextTs,
+            }
+          : {}),
+      });
+      if (!res.ok) {
+        setAnnouncements(prevAnns);
+        reportSaveFailure(res);
+        return;
       }
-      if (target && willPublish) {
+      if (nextPublished) {
         const catLabel = getAnnouncementCategoryLabel(target.category);
         const notif: AppNotification = {
-          id: `not-${nowMs}`,
+          id: `not-${Date.now()}`,
           title: `Yeni ${catLabel}: ${target.title}`,
           detail: target.summary || target.description,
           timeLabel: 'Şimdi',
@@ -3189,7 +3296,7 @@ export default function App() {
       }
       showToast('Yayın durumu güncellendi.');
     },
-    [announcements, reportSaveFailure, showToast]
+    [announcements, getNextAnnouncementTimestamp, reportSaveFailure, showToast]
   );
 
   const handleDeleteAnnouncement = useCallback(
@@ -3209,13 +3316,27 @@ export default function App() {
 
   const handleCreateAnnouncement = useCallback(
     async (payload: Omit<AnnouncementItem, 'id' | 'createdAt'>) => {
+      if (
+        payload.category === 'dugun' &&
+        payload.approvalStatus === 'approved' &&
+        payload.published
+      ) {
+        const conflict = findApprovedWeddingConflict(announcements, payload.dateLabel);
+        if (conflict) {
+          showToast(
+            `${payload.dateLabel} tarihinde zaten onaylı bir düğün (${conflict.title}) bulunuyor. Aynı güne ikinci düğün eklenemez.`
+          );
+          return;
+        }
+      }
       const prevAnns = announcements;
       const nowMs = Date.now();
+      const nextTs = getNextAnnouncementTimestamp();
       const newAnn: AnnouncementItem = {
         ...payload,
         id: `ann-${nowMs}`,
         createdAt: 'Şimdi',
-        createdTimestamp: nowMs,
+        createdTimestamp: nextTs,
       };
       setAnnouncements((prev) => sortAnnouncementsNewestFirst([newAnn, ...prev]));
       const res = await saveCollectionDoc(
@@ -3244,7 +3365,7 @@ export default function App() {
       }
       showToast('Yeni duyuru yayınlandı ve bildirimlere eklendi.');
     },
-    [announcements, reportSaveFailure, showToast]
+    [announcements, getNextAnnouncementTimestamp, reportSaveFailure, showToast]
   );
 
   const handleApproveOrderPayment = useCallback(
@@ -4058,7 +4179,9 @@ export default function App() {
             onAddGalleryPhoto={handleAddGalleryPhoto}
             onAddLugatEntry={handleAddLugatEntry}
             onOpenPhotoShare={handleOpenPhotoShare}
-            onOpenWeddingCreate={() => handleOpenSubmission('wedding')}
+            onOpenWeddingCreate={(preselectedDate) =>
+              handleOpenSubmission('wedding', preselectedDate)
+            }
             onOpenJobCreate={() => handleOpenSubmission('job')}
             onOpenSubmission={handleOpenSubmission}
             onNavigateToAnnouncements={() => handleNavigate('announcements')}
@@ -4297,12 +4420,17 @@ export default function App() {
       />
 
       <CreateSheetModal
-        key={`${createDefaultMode}-${createPhotoOnly ? 'photo' : 'sub'}`}
+        key={`${createDefaultMode}-${createPhotoOnly ? 'photo' : 'sub'}-${createInitialWeddingDate}`}
         open={createModalOpen}
-        onClose={() => setCreateModalOpen(false)}
+        onClose={() => {
+          setCreateModalOpen(false);
+          setCreateInitialWeddingDate('');
+        }}
         defaultMode={createDefaultMode}
         photoOnly={createPhotoOnly}
         volunteerAreas={volunteerAreas}
+        announcements={announcements}
+        initialWeddingDate={createInitialWeddingDate}
         onPublishPost={handlePublishPost}
         onSubmitWeddingRequest={handleSubmitWeddingRequest}
         onSubmitJobProposal={handleSubmitJobProposal}

@@ -17,6 +17,7 @@ import type {
   VolunteerApplication,
 } from '../../types/sihli';
 import { sortAnnouncementsNewestFirst } from '../../utils/text';
+import { WeddingCalendar } from '../ui/WeddingCalendar';
 
 interface ReservationsViewProps {
   memberFullName: string;
@@ -26,7 +27,7 @@ interface ReservationsViewProps {
   volunteers: VolunteerApplication[];
   onNavigate: (tab: NavTab) => void;
   onSelectAnnouncement: (item: AnnouncementItem) => void;
-  onOpenSubmission: (mode: 'wedding' | 'job' | 'volunteer') => void;
+  onOpenSubmission: (mode: 'wedding' | 'job' | 'volunteer', preselectedDate?: string) => void;
   onReplyAnnouncement?: (annId: string, text: string) => void;
   onReplyVolunteer?: (volId: string, text: string) => void;
 }
@@ -208,6 +209,30 @@ export function ReservationsView({
             <span>Gönüllü / Talep Ekle</span>
           </button>
         </div>
+      </section>
+
+      {/* Interactive Wedding Availability Calendar */}
+      <section className="rounded-2xl sm:rounded-3xl bg-white dark:bg-[#191B20] border border-[#ECECEF] dark:border-[#2A2D36] p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <CalendarHeart className="w-4 h-4 text-[#981F35] dark:text-[#E56B7F]" />
+              <h3 className="font-display text-sm sm:text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
+                Düğün & Nişan Doluluk Takvimi
+              </h3>
+            </div>
+            <p className="text-xs text-[#85858B] dark:text-[#A1A5B0] mt-0.5">
+              Kırmızı renkli günler onaylanmış düğün olduğu için doludur. Boş bir güne dokunarak o güne düğün talebi girebilirsiniz.
+            </p>
+          </div>
+        </div>
+
+        <WeddingCalendar
+          mode="browse"
+          announcements={announcements}
+          onSelectEmptyDate={(_dateKey, formatted) => onOpenSubmission('wedding', formatted)}
+          onSelectBookedAnnouncement={onSelectAnnouncement}
+        />
       </section>
 
       {/* Upcoming Approved Weddings & Engagements */}

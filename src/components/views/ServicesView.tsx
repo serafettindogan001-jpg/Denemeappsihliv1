@@ -56,6 +56,7 @@ import type {
   VolunteerApplication,
   FormReplyMessage,
 } from '../../types/sihli';
+import { WeddingCalendar } from '../ui/WeddingCalendar';
 import {
   ABB_405_OFFICIAL_URL,
   CULTURE_BANNER_IMAGE,
@@ -232,9 +233,9 @@ interface ServicesViewProps {
   onAddGalleryPhoto: (photo: Omit<GalleryPhoto, 'id' | 'dateLabel'>) => void;
   onAddLugatEntry: (entry: LugatEntry) => void;
   onOpenPhotoShare: () => void;
-  onOpenWeddingCreate: () => void;
+  onOpenWeddingCreate: (preselectedDate?: string) => void;
   onOpenJobCreate: () => void;
-  onOpenSubmission: (mode: 'wedding' | 'job' | 'volunteer') => void;
+  onOpenSubmission: (mode: 'wedding' | 'job' | 'volunteer', preselectedDate?: string) => void;
   onNavigateToAnnouncements: () => void;
   onNotify: (msg: string) => void;
 }
@@ -2611,14 +2612,22 @@ export function ServicesView({
               </div>
               <button
                 type="button"
-                onClick={onOpenWeddingCreate}
+                onClick={() => onOpenWeddingCreate()}
                 className="text-xs font-semibold text-[#981F35] dark:text-[#E56B7F] hover:underline cursor-pointer"
               >
                 + Düğün Tarihi Ekle
               </button>
             </div>
 
-            <div className="space-y-2.5">
+            <WeddingCalendar
+              mode="browse"
+              compact
+              announcements={announcements}
+              onSelectEmptyDate={(_key, formatted) => onOpenWeddingCreate(formatted)}
+              onSelectBookedAnnouncement={onSelectAnnouncement}
+            />
+
+            <div className="space-y-2.5 pt-2 border-t border-[#ECECEF] dark:border-[#2A2D36]">
               {weddings.map((w) => (
                 <button
                   key={w.id}

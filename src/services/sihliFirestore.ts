@@ -127,6 +127,48 @@ export interface RemoteSaveResult {
 
 let activeMutations = 0;
 let mutationEpoch = 0;
+const immediateSyncListeners = new Set<() => void>();
+let pendingSyncDebounceTimer: number | null = null;
+const SYNC_CHANNEL_NAME = 'sihli-sync-v1';
+const SYNC_STORAGE_KEY = 'sihli-sync-ping-v1';
+
+export function triggerImmediatePublicSync(): void {
+  if (activeMutations > 0) return;
+  for (const listener of immediateSyncListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore listener failure
+    }
+  }
+}
+
+export function notifyPublicDataChanged(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if ('BroadcastChannel' in window) {
+      const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      ch.postMessage({ type: 'refresh', ts: Date.now() });
+      ch.close();
+    }
+  } catch {
+    // Ignore BroadcastChannel error
+  }
+  try {
+    window.localStorage.setItem(SYNC_STORAGE_KEY, String(Date.now()));
+  } catch {
+    // Ignore storage error
+  }
+  if (pendingSyncDebounceTimer !== null) {
+    window.clearTimeout(pendingSyncDebounceTimer);
+  }
+  pendingSyncDebounceTimer = window.setTimeout(() => {
+    pendingSyncDebounceTimer = null;
+    if (activeMutations === 0) {
+      triggerImmediatePublicSync();
+    }
+  }, 150);
+}
 
 async function runTrackedMutation<T>(fn: () => Promise<T>): Promise<T> {
   activeMutations += 1;
@@ -311,6 +353,38 @@ export async function checkIsFirebaseAdmin(user: User | null): Promise<boolean> 
   return ADMIN_BOOTSTRAP_EMAILS.includes(lowerEmail) && Boolean(user.emailVerified);
 }
 
+export async function ensureBackendSessionFromFirebaseUser(
+  forceRefresh = false
+): Promise<boolean> {
+  try {
+    await auth.authStateReady();
+  } catch {
+    // Ignore auth readiness failure
+  }
+  if (!auth.currentUser) return false;
+  if (forceRefresh) {
+    await auth.currentUser.getIdToken(true).catch(() => undefined);
+  }
+  let gsRes = await apiRequest<{ ok: boolean; token?: string }>('/api/auth/google-session', {
+    method: 'POST',
+    preferFirebaseIdToken: true,
+    requireToken: true,
+  });
+  if (!gsRes.ok && !forceRefresh) {
+    await auth.currentUser.getIdToken(true).catch(() => undefined);
+    gsRes = await apiRequest<{ ok: boolean; token?: string }>('/api/auth/google-session', {
+      method: 'POST',
+      preferFirebaseIdToken: true,
+      requireToken: true,
+    });
+  }
+  if (gsRes.ok && gsRes.data?.token) {
+    setApiSessionToken(gsRes.data.token);
+    return true;
+  }
+  return false;
+}
+
 export async function signInAdminWithGoogle(): Promise<GoogleAuthAttemptResult> {
   const envCheck = await checkGoogleAuthEnvironment();
   if (!envCheck.supported) {
@@ -332,12 +406,8 @@ export async function signInAdminWithGoogle(): Promise<GoogleAuthAttemptResult> 
         error: `Bu Google hesabı (${cred.user.email || 'bilinmiyor'}) yönetici yetkisine sahip değil. Lütfen ${ADMIN_BOOTSTRAP_EMAIL} hesabıyla giriş yapın.`,
       };
     }
-    const gsRes = await apiRequest<{ ok: boolean; token?: string }>('/api/auth/google-session', {
-      method: 'POST',
-    }).catch(() => null);
-    if (gsRes?.ok && gsRes.data?.token) {
-      setApiSessionToken(gsRes.data.token);
-    }
+    await ensureBackendSessionFromFirebaseUser(true);
+    notifyPublicDataChanged();
     return { ok: true, user: cred.user };
   } catch (err) {
     return formatGooglePopupError(err, envCheck.isIframe);
@@ -358,12 +428,8 @@ export async function signInAdminWithPassword(
       const cred = await signInWithEmailAndPassword(auth, trimmedEmail, trimmedPassword);
       const isAdmin = await checkIsFirebaseAdmin(cred.user);
       if (isAdmin) {
-        const gsRes = await apiRequest<{ ok: boolean; token?: string }>('/api/auth/google-session', {
-          method: 'POST',
-        }).catch(() => null);
-        if (gsRes?.ok && gsRes.data?.token) {
-          setApiSessionToken(gsRes.data.token);
-        }
+        await ensureBackendSessionFromFirebaseUser(true);
+        notifyPublicDataChanged();
         return { ok: true, user: cred.user };
       }
     } catch {
@@ -386,6 +452,7 @@ export async function signInAdminWithPassword(
       await signOut(auth).catch(() => undefined);
     }
     setApiSessionToken(res.data.token);
+    notifyPublicDataChanged();
     return { ok: true, session: res.data.session };
   }
 
@@ -1035,12 +1102,14 @@ export async function savePublicCatalogDoc(
       if (auth.currentUser) {
         void setDoc(doc(db, colName, safeId), stripUndefined(payload)).catch(() => undefined);
       }
+      notifyPublicDataChanged();
       return { ok: true };
     }
 
     if (isUnreachableApiResult(res) && auth.currentUser) {
       try {
         await setDoc(doc(db, colName, safeId), stripUndefined(payload));
+        notifyPublicDataChanged();
         return { ok: true };
       } catch {
         return {
@@ -1106,11 +1175,17 @@ export async function saveCollectionDoc(
         });
         if (subRes.ok) {
           mirrorFirestoreBestEffort();
+          notifyPublicDataChanged();
           return { ok: true };
         }
         if (isUnreachableApiResult(subRes)) {
           return tryFallbackFirestore(subRes, false);
         }
+        return {
+          ok: false,
+          status: subRes.status,
+          error: subRes.error || 'Başvuru sunucuya kaydedilemedi.',
+        };
       }
       const adminRes = await apiRequest(`/api/admin/announcements/${encodeURIComponent(safeId)}`, {
         method: 'PUT',
@@ -1119,6 +1194,7 @@ export async function saveCollectionDoc(
       });
       if (adminRes.ok) {
         mirrorFirestoreBestEffort();
+        notifyPublicDataChanged();
         return { ok: true };
       }
       return tryFallbackFirestore(adminRes, true);
@@ -1133,6 +1209,7 @@ export async function saveCollectionDoc(
         });
         if (subRes.ok) {
           mirrorFirestoreBestEffort();
+          notifyPublicDataChanged();
           return { ok: true };
         }
         if (isUnreachableApiResult(subRes)) {
@@ -1146,6 +1223,7 @@ export async function saveCollectionDoc(
       });
       if (adminRes.ok) {
         mirrorFirestoreBestEffort();
+        notifyPublicDataChanged();
         return { ok: true };
       }
       return tryFallbackFirestore(adminRes, true);
@@ -1160,6 +1238,7 @@ export async function saveCollectionDoc(
         });
         if (subRes.ok) {
           mirrorFirestoreBestEffort();
+          notifyPublicDataChanged();
           return { ok: true };
         }
         if (isUnreachableApiResult(subRes)) {
@@ -1173,6 +1252,7 @@ export async function saveCollectionDoc(
       });
       if (adminRes.ok) {
         mirrorFirestoreBestEffort();
+        notifyPublicDataChanged();
         return { ok: true };
       }
       return tryFallbackFirestore(adminRes, true);
@@ -1187,6 +1267,7 @@ export async function saveCollectionDoc(
         });
         if (subRes.ok) {
           mirrorFirestoreBestEffort();
+          notifyPublicDataChanged();
           return { ok: true };
         }
         if (isUnreachableApiResult(subRes)) {
@@ -1203,6 +1284,7 @@ export async function saveCollectionDoc(
       );
       if (adminRes.ok) {
         mirrorFirestoreBestEffort();
+        notifyPublicDataChanged();
         return { ok: true };
       }
       return tryFallbackFirestore(adminRes, true);
@@ -1216,6 +1298,7 @@ export async function saveCollectionDoc(
       });
       if (res.ok) {
         mirrorFirestoreBestEffort();
+        notifyPublicDataChanged();
         return { ok: true };
       }
       return tryFallbackFirestore(res, true);
@@ -1239,6 +1322,7 @@ export async function saveCollectionDoc(
       );
       if (adminRes.ok) {
         mirrorFirestoreBestEffort();
+        notifyPublicDataChanged();
         return { ok: true };
       }
       const subRes = await apiRequest(`/api/submissions/${encodeURIComponent(colName)}`, {
@@ -1248,6 +1332,7 @@ export async function saveCollectionDoc(
       });
       if (subRes.ok) {
         mirrorFirestoreBestEffort();
+        notifyPublicDataChanged();
         return { ok: true };
       }
       return tryFallbackFirestore(subRes, false);
@@ -1263,6 +1348,7 @@ export async function saveCollectionDoc(
     );
     if (res.ok) {
       mirrorFirestoreBestEffort();
+      notifyPublicDataChanged();
       return { ok: true };
     }
     return tryFallbackFirestore(res, true);
@@ -1309,6 +1395,7 @@ export async function deleteCollectionDoc(
       if (auth.currentUser) {
         void deleteDoc(doc(db, colName, safeId)).catch(() => undefined);
       }
+      notifyPublicDataChanged();
       return { ok: true };
     }
     if (isUnreachableApiResult(res) && auth.currentUser) {
@@ -1396,6 +1483,7 @@ export async function saveAppSettingDoc(
           stripUndefined({ ...data, isPublic: true })
         ).catch(() => undefined);
       }
+      notifyPublicDataChanged();
       return { ok: true };
     }
 
@@ -1450,6 +1538,7 @@ export async function updateMemberStatusByAdmin(
     }
 
     if (res.ok) {
+      notifyPublicDataChanged();
       return { ok: true };
     }
 
@@ -1952,9 +2041,20 @@ export function subscribePublicCollections(
     if (cancelled || activeMutations > 0) return;
     const syncStartEpoch = mutationEpoch;
     if (isAdmin) {
-      const adminRes = await apiRequest<BootstrapPayload>('/api/admin/bootstrap', {
+      let adminRes = await apiRequest<BootstrapPayload>('/api/admin/bootstrap', {
         requireToken: true,
       });
+      if ((adminRes.status === 401 || adminRes.status === 403) && auth.currentUser) {
+        const isFbAdmin = await checkIsFirebaseAdmin(auth.currentUser);
+        if (isFbAdmin) {
+          const recovered = await ensureBackendSessionFromFirebaseUser(true);
+          if (recovered) {
+            adminRes = await apiRequest<BootstrapPayload>('/api/admin/bootstrap', {
+              requireToken: true,
+            });
+          }
+        }
+      }
       if (adminRes.ok && adminRes.data) {
         if (auth.currentUser) {
           try {
@@ -2115,6 +2215,30 @@ export function subscribePublicCollections(
     }
   };
 
+  const triggerSync = () => {
+    void syncOnce();
+  };
+  immediateSyncListeners.add(triggerSync);
+
+  let channel: BroadcastChannel | null = null;
+  try {
+    if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+      channel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      channel.onmessage = () => {
+        void syncOnce();
+      };
+    }
+  } catch {
+    channel = null;
+  }
+
+  const onStorageSync = (e: StorageEvent) => {
+    if (e.key === SYNC_STORAGE_KEY) {
+      void syncOnce();
+    }
+  };
+  window.addEventListener('storage', onStorageSync);
+
   void syncOnce();
   const timer = window.setInterval(() => {
     if (document.visibilityState === 'visible') {
@@ -2132,6 +2256,11 @@ export function subscribePublicCollections(
 
   return () => {
     cancelled = true;
+    immediateSyncListeners.delete(triggerSync);
+    if (channel) {
+      channel.close();
+    }
+    window.removeEventListener('storage', onStorageSync);
     window.clearInterval(timer);
     window.removeEventListener('focus', onFocusOrVisible);
     document.removeEventListener('visibilitychange', onFocusOrVisible);

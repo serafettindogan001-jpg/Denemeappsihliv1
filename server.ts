@@ -36,6 +36,7 @@ import {
   normalizeDailyNotificationConfig,
   normalizeNotificationPool,
 } from './src/utils/dailyNotifications.ts';
+import { parseWeddingDateKey } from './src/utils/weddingCalendar.ts';
 import type {
   DailyNotificationConfig,
   NotificationPoolItem,
@@ -219,6 +220,86 @@ function sortLugatEntries(rows: Array<typeof lugatEntries.$inferSelect>) {
     }));
 }
 
+function sortProductsForDisplay<T extends { id: string; createdAt?: Date | null }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => {
+    const aSeed = /^prod-(\d{1,2})$/.exec(a.id);
+    const bSeed = /^prod-(\d{1,2})$/.exec(b.id);
+    if (!aSeed && bSeed) return -1;
+    if (aSeed && !bSeed) return 1;
+    if (aSeed && bSeed) return Number(aSeed[1]) - Number(bSeed[1]);
+    const aTime = a.createdAt instanceof Date ? a.createdAt.getTime() : 0;
+    const bTime = b.createdAt instanceof Date ? b.createdAt.getTime() : 0;
+    if (bTime !== aTime) return bTime - aTime;
+    return b.id.localeCompare(a.id);
+  });
+}
+
+const NEWEST_FIRST_COLLECTION_SEED_REGEX = /^(slide|ad|gal|cul|phone)-(\d{1,2})$/;
+const NEWEST_FIRST_COLLECTIONS = new Set([
+  'promoSlides',
+  'adBanners',
+  'galleryPhotos',
+  'cultureStories',
+  'importantPhones',
+]);
+
+function sortCollectionGroup<
+  T extends { docId: string; createdAt?: Date | null; updatedAt?: Date | null; data: Record<string, unknown> },
+>(colName: string, rows: T[]): Record<string, unknown>[] {
+  if (!NEWEST_FIRST_COLLECTIONS.has(colName)) {
+    return rows.map((r) => r.data);
+  }
+  return [...rows]
+    .sort((a, b) => {
+      const aSeed = NEWEST_FIRST_COLLECTION_SEED_REGEX.exec(a.docId);
+      const bSeed = NEWEST_FIRST_COLLECTION_SEED_REGEX.exec(b.docId);
+      if (!aSeed && bSeed) return -1;
+      if (aSeed && !bSeed) return 1;
+      if (aSeed && bSeed) return Number(aSeed[2]) - Number(bSeed[2]);
+      const aTime = a.createdAt instanceof Date ? a.createdAt.getTime() : 0;
+      const bTime = b.createdAt instanceof Date ? b.createdAt.getTime() : 0;
+      if (bTime !== aTime) return bTime - aTime;
+      return b.docId.localeCompare(a.docId);
+    })
+    .map((r) => r.data);
+}
+
+function formatServerTurkishTimestamp(date: Date): string {
+  try {
+    return new Intl.DateTimeFormat('tr-TR', {
+      timeZone: 'Europe/Istanbul',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
+  } catch {
+    return date.toISOString();
+  }
+}
+
+async function getNextMonotonicAnnouncementTimestamp(clientRequested?: unknown): Promise<number> {
+  const requested = Number(clientRequested) || 0;
+  let maxExisting = 0;
+  if (!isSqlConfigured) {
+    memoryStore.ensureSeeded();
+    for (const row of memoryStore.announcements.values()) {
+      const ts = Number(row.createdTimestamp) || 0;
+      if (ts > maxExisting) maxExisting = ts;
+    }
+  } else {
+    const existingRows = await db
+      .select({ createdTimestamp: announcements.createdTimestamp })
+      .from(announcements);
+    for (const row of existingRows) {
+      const ts = Number(row.createdTimestamp) || 0;
+      if (ts > maxExisting) maxExisting = ts;
+    }
+  }
+  return Math.max(Date.now(), requested, maxExisting + 1000);
+}
+
 let dailySyncPromise: Promise<void> | null = null;
 async function ensureDailyNotificationsForToday(): Promise<void> {
   if (dailySyncPromise) return dailySyncPromise;
@@ -369,6 +450,95 @@ async function ensureDailyNotificationsForToday(): Promise<void> {
     }
   })();
   return dailySyncPromise;
+}
+
+let scheduledSyncPromise: Promise<void> | null = null;
+async function ensureDueScheduledNotificationsPublished(): Promise<void> {
+  if (scheduledSyncPromise) return scheduledSyncPromise;
+  scheduledSyncPromise = (async () => {
+    try {
+      const nowMs = Date.now();
+      const sentLabel = formatServerTurkishTimestamp(new Date(nowMs));
+
+      if (!isSqlConfigured) {
+        memoryStore.ensureSeeded();
+        for (const item of memoryStore.collectionItems.values()) {
+          if (item.collection !== 'scheduledNotifications') continue;
+          const data = item.data || {};
+          if (data.status !== 'Bekliyor') continue;
+          const targetMs = Date.parse(String(data.scheduledForIso || ''));
+          if (!Number.isFinite(targetMs) || targetMs > nowMs) continue;
+
+          const notifId = `not-sched-${item.docId}`;
+          const targetTab = String(data.targetTab || 'home');
+          if (!memoryStore.notifications.has(notifId)) {
+            memoryStore.notifications.set(notifId, {
+              id: notifId,
+              title: String(data.title || 'Bildirim'),
+              detail: String(data.detail || ''),
+              timeLabel: 'Şimdi',
+              read: false,
+              targetTab,
+              recipientMemberId: null,
+              recipientPhone: null,
+              isBroadcast: targetTab !== 'dashboard',
+              createdAt: new Date(nowMs),
+            });
+          }
+          item.data = { ...data, status: 'Gönderildi', sentAt: sentLabel };
+          item.updatedAt = new Date(nowMs);
+        }
+        return;
+      }
+
+      const schedRows = await db
+        .select()
+        .from(collectionItems)
+        .where(eq(collectionItems.collection, 'scheduledNotifications'));
+
+      for (const row of schedRows) {
+        const data = (row.data || {}) as Record<string, unknown>;
+        if (data.status !== 'Bekliyor') continue;
+        const targetMs = Date.parse(String(data.scheduledForIso || ''));
+        if (!Number.isFinite(targetMs) || targetMs > nowMs) continue;
+
+        const notifId = `not-sched-${row.docId}`;
+        const targetTab = String(data.targetTab || 'home');
+        await db
+          .insert(notifications)
+          .values({
+            id: notifId,
+            title: String(data.title || 'Bildirim'),
+            detail: String(data.detail || ''),
+            timeLabel: 'Şimdi',
+            read: false,
+            targetTab,
+            recipientMemberId: null,
+            recipientPhone: null,
+            isBroadcast: targetTab !== 'dashboard',
+          })
+          .onConflictDoNothing({ target: notifications.id });
+
+        await db
+          .update(collectionItems)
+          .set({
+            data: { ...data, status: 'Gönderildi', sentAt: sentLabel },
+            updatedAt: new Date(nowMs),
+          })
+          .where(
+            and(
+              eq(collectionItems.collection, 'scheduledNotifications'),
+              eq(collectionItems.docId, row.docId)
+            )
+          );
+      }
+    } catch (error) {
+      console.error('Scheduled notification check skipped:', error);
+    } finally {
+      scheduledSyncPromise = null;
+    }
+  })();
+  return scheduledSyncPromise;
 }
 
 async function startServer() {
@@ -760,16 +930,19 @@ async function startServer() {
     try {
       await ensureSeededDatabase();
       await ensureDailyNotificationsForToday();
+      await ensureDueScheduledNotificationsPublished();
 
       if (!isSqlConfigured) {
         memoryStore.ensureSeeded();
-        const annRows = Array.from(memoryStore.announcements.values()).filter(
-          (a) => a.published && a.approvalStatus === 'approved'
+        const annRows = Array.from(memoryStore.announcements.values())
+          .filter((a) => a.published && a.approvalStatus === 'approved')
+          .sort((a, b) => (Number(b.createdTimestamp) || 0) - (Number(a.createdTimestamp) || 0));
+        const postRows = Array.from(memoryStore.posts.values())
+          .filter((p) => p.approvalStatus === 'approved')
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        const prodRows = sortProductsForDisplay(
+          Array.from(memoryStore.products.values()).filter((p) => p.isPublic)
         );
-        const postRows = Array.from(memoryStore.posts.values()).filter(
-          (p) => p.approvalStatus === 'approved'
-        );
-        const prodRows = Array.from(memoryStore.products.values()).filter((p) => p.isPublic);
         const lugatRows = Array.from(memoryStore.lugatEntries.values())
           .filter((l) => l.approvalStatus === 'approved')
           .sort((a, b) => a.sortOrder - b.sortOrder);
@@ -780,7 +953,7 @@ async function startServer() {
           (c) => c.isPublic
         );
 
-        const grouped: Record<string, Record<string, unknown>[]> = {};
+        const groupedRows: Record<string, typeof collRows> = {};
         const settings: Record<string, Record<string, unknown>> = {};
         for (const item of collRows) {
           if (item.collection === 'appSettings') {
@@ -801,8 +974,13 @@ async function startServer() {
           ) {
             continue;
           }
-          if (!grouped[item.collection]) grouped[item.collection] = [];
-          grouped[item.collection].push(item.data);
+          if (!groupedRows[item.collection]) groupedRows[item.collection] = [];
+          groupedRows[item.collection].push(item);
+        }
+
+        const grouped: Record<string, Record<string, unknown>[]> = {};
+        for (const [colName, items] of Object.entries(groupedRows)) {
+          grouped[colName] = sortCollectionGroup(colName, items);
         }
 
         return res.json({
@@ -860,7 +1038,7 @@ async function startServer() {
           .orderBy(asc(collectionItems.id)),
       ]);
 
-      const grouped: Record<string, Record<string, unknown>[]> = {};
+      const groupedRows: Record<string, typeof collRows> = {};
       const settings: Record<string, Record<string, unknown>> = {};
 
       for (const item of collRows) {
@@ -882,14 +1060,19 @@ async function startServer() {
         ) {
           continue;
         }
-        if (!grouped[item.collection]) grouped[item.collection] = [];
-        grouped[item.collection].push(item.data);
+        if (!groupedRows[item.collection]) groupedRows[item.collection] = [];
+        groupedRows[item.collection].push(item);
+      }
+
+      const grouped: Record<string, Record<string, unknown>[]> = {};
+      for (const [colName, items] of Object.entries(groupedRows)) {
+        grouped[colName] = sortCollectionGroup(colName, items);
       }
 
       return res.json({
         announcements: annRows.map(serializeAnnouncement),
         posts: postRows.map(serializePost),
-        products: prodRows.map(serializeProduct),
+        products: sortProductsForDisplay(prodRows).map(serializeProduct),
         lugatEntries: sortLugatEntries(lugatRows),
         notifications: notifRows.map(serializeNotification),
         promoSlides: grouped.promoSlides || [],
@@ -912,6 +1095,7 @@ async function startServer() {
     try {
       await ensureSeededDatabase();
       await ensureDailyNotificationsForToday();
+      await ensureDueScheduledNotificationsPublished();
       const authKey = req.memberAuth?.authKey;
       const memberId = req.memberAuth?.memberId;
 
@@ -1315,13 +1499,77 @@ async function startServer() {
     }
   });
 
+  const findWeddingConflictOnServer = async (
+    dateLabel: string,
+    excludeId?: string
+  ): Promise<{ id: string; title: string; dateLabel: string } | null> => {
+    const targetKey = parseWeddingDateKey(dateLabel);
+    if (!targetKey) return null;
+
+    if (!isSqlConfigured) {
+      memoryStore.ensureSeeded();
+      for (const row of memoryStore.announcements.values()) {
+        if (excludeId && row.id === excludeId) continue;
+        if (row.category === 'dugun' && row.approvalStatus === 'approved' && row.published) {
+          if (parseWeddingDateKey(row.dateLabel) === targetKey) {
+            return { id: row.id, title: row.title, dateLabel: row.dateLabel };
+          }
+        }
+      }
+      return null;
+    }
+
+    const existingApproved = await db
+      .select({
+        id: announcements.id,
+        title: announcements.title,
+        dateLabel: announcements.dateLabel,
+      })
+      .from(announcements)
+      .where(
+        and(
+          eq(announcements.category, 'dugun'),
+          eq(announcements.approvalStatus, 'approved'),
+          eq(announcements.published, true)
+        )
+      );
+
+    for (const row of existingApproved) {
+      if (excludeId && row.id === excludeId) continue;
+      if (parseWeddingDateKey(row.dateLabel) === targetKey) {
+        return row;
+      }
+    }
+    return null;
+  };
+
   app.post('/api/submissions/announcement', requireSession, async (req: AuthRequest, res) => {
     try {
       const body = req.body || {};
       const id = sanitizeId(body.id, 'ann');
+      const category = String(body.category || 'dugun');
+      const dateLabel = String(body.dateLabel || '');
       const isAdmin = Boolean(req.isAdminUser);
       const approvalStatus = isAdmin && body.approvalStatus === 'approved' ? 'approved' : 'pending';
       const published = isAdmin ? Boolean(body.published) : false;
+
+      if (category === 'dugun') {
+        if (!parseWeddingDateKey(dateLabel)) {
+          return res.status(400).json({ error: 'Lütfen geçerli bir düğün tarihi seçin.' });
+        }
+        const conflict = await findWeddingConflictOnServer(dateLabel, id);
+        if (conflict) {
+          return res.status(409).json({
+            error: `${dateLabel} tarihinde onaylı bir düğün (${conflict.title}) zaten mevcut. Aynı güne ikinci düğün eklenemez.`,
+          });
+        }
+      }
+
+      const resolvedTimestamp =
+        isAdmin && published && approvalStatus === 'approved'
+          ? await getNextMonotonicAnnouncementTimestamp(body.createdTimestamp)
+          : Number(body.createdTimestamp) || Date.now();
+
       if (!isSqlConfigured) {
         memoryStore.ensureSeeded();
         const saved = {
@@ -1337,8 +1585,8 @@ async function startServer() {
           published,
           submittedBy: body.submittedBy ? String(body.submittedBy) : null,
           createdAtLabel: String(body.createdAt || 'Şimdi'),
-          createdTimestamp: Number(body.createdTimestamp) || Date.now(),
-          data: { ...body, id, approvalStatus, published },
+          createdTimestamp: resolvedTimestamp,
+          data: { ...body, id, approvalStatus, published, createdTimestamp: resolvedTimestamp },
           updatedAt: new Date(),
         };
         memoryStore.announcements.set(id, saved);
@@ -1362,8 +1610,8 @@ async function startServer() {
           published,
           submittedBy: body.submittedBy ? String(body.submittedBy) : null,
           createdAtLabel: String(body.createdAt || 'Şimdi'),
-          createdTimestamp: Number(body.createdTimestamp) || Date.now(),
-          data: { ...body, id, approvalStatus, published },
+          createdTimestamp: resolvedTimestamp,
+          data: { ...body, id, approvalStatus, published, createdTimestamp: resolvedTimestamp },
         })
         .returning();
       return res.json({ ok: true, announcement: serializeAnnouncement(saved) });
@@ -1550,17 +1798,20 @@ async function startServer() {
     try {
       await ensureSeededDatabase();
       await ensureDailyNotificationsForToday();
+      await ensureDueScheduledNotificationsPublished();
 
       if (!isSqlConfigured) {
         memoryStore.ensureSeeded();
         const memberRows = Array.from(memoryStore.members.values()).sort(
           (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
         );
-        const annRows = Array.from(memoryStore.announcements.values());
+        const annRows = Array.from(memoryStore.announcements.values()).sort(
+          (a, b) => (Number(b.createdTimestamp) || 0) - (Number(a.createdTimestamp) || 0)
+        );
         const postRows = Array.from(memoryStore.posts.values()).sort(
           (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
         );
-        const prodRows = Array.from(memoryStore.products.values());
+        const prodRows = sortProductsForDisplay(Array.from(memoryStore.products.values()));
         const orderRows = Array.from(memoryStore.orders.values()).sort(
           (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
         );
@@ -1572,7 +1823,7 @@ async function startServer() {
         );
         const collRows = Array.from(memoryStore.collectionItems.values());
 
-        const grouped: Record<string, Record<string, unknown>[]> = {};
+        const groupedRows: Record<string, typeof collRows> = {};
         const settings: Record<string, Record<string, unknown>> = {};
         for (const item of collRows) {
           if (item.collection === 'appSettings') {
@@ -1581,8 +1832,13 @@ async function startServer() {
             }
             continue;
           }
-          if (!grouped[item.collection]) grouped[item.collection] = [];
-          grouped[item.collection].push(item.data);
+          if (!groupedRows[item.collection]) groupedRows[item.collection] = [];
+          groupedRows[item.collection].push(item);
+        }
+
+        const grouped: Record<string, Record<string, unknown>[]> = {};
+        for (const [colName, items] of Object.entries(groupedRows)) {
+          grouped[colName] = sortCollectionGroup(colName, items);
         }
 
         return res.json({
@@ -1636,7 +1892,7 @@ async function startServer() {
         db.select().from(collectionItems).orderBy(asc(collectionItems.id)),
       ]);
 
-      const grouped: Record<string, Record<string, unknown>[]> = {};
+      const groupedRows: Record<string, typeof collRows> = {};
       const settings: Record<string, Record<string, unknown>> = {};
 
       for (const item of collRows) {
@@ -1646,15 +1902,20 @@ async function startServer() {
           }
           continue;
         }
-        if (!grouped[item.collection]) grouped[item.collection] = [];
-        grouped[item.collection].push(item.data);
+        if (!groupedRows[item.collection]) groupedRows[item.collection] = [];
+        groupedRows[item.collection].push(item);
+      }
+
+      const grouped: Record<string, Record<string, unknown>[]> = {};
+      for (const [colName, items] of Object.entries(groupedRows)) {
+        grouped[colName] = sortCollectionGroup(colName, items);
       }
 
       return res.json({
         members: memberRows.map(serializeMemberSafe),
         announcements: annRows.map(serializeAnnouncement),
         posts: postRows.map(serializePost),
-        products: prodRows.map(serializeProduct),
+        products: sortProductsForDisplay(prodRows).map(serializeProduct),
         orders: orderRows.map(serializeOrder),
         lugatEntries: sortLugatEntries(lugatRows),
         notifications: notifRows.map(serializeNotification),
@@ -1709,65 +1970,113 @@ async function startServer() {
     try {
       const id = sanitizeId(req.params.id, 'ann');
       const body = req.body || {};
+      const category = String(body.category || 'etkinlik');
+      const dateLabel = String(body.dateLabel || '');
+      const approvalStatus = String(body.approvalStatus || 'approved');
+      const published = Boolean(body.published);
+
+      if (category === 'dugun' && approvalStatus === 'approved' && published) {
+        if (!parseWeddingDateKey(dateLabel)) {
+          return res.status(400).json({ error: 'Lütfen geçerli bir düğün tarihi girin.' });
+        }
+        const conflict = await findWeddingConflictOnServer(dateLabel, id);
+        if (conflict) {
+          return res.status(409).json({
+            error: `${dateLabel} tarihinde zaten onaylı başka bir düğün (${conflict.title}) bulunuyor. Aynı güne ikinci düğün onaylanamaz.`,
+          });
+        }
+      }
+
+      const willBecomePublished = published && approvalStatus === 'approved';
+
       if (!isSqlConfigured) {
         memoryStore.ensureSeeded();
-        memoryStore.announcements.set(id, {
+        const existing = memoryStore.announcements.get(id);
+        const wasPublished = Boolean(existing?.published && existing?.approvalStatus === 'approved');
+        const requestedTs = Number(body.createdTimestamp) || 0;
+        const shouldBump =
+          willBecomePublished && (!existing || !wasPublished || requestedTs > (existing.createdTimestamp || 0));
+        const resolvedTimestamp = shouldBump
+          ? await getNextMonotonicAnnouncementTimestamp(requestedTs)
+          : requestedTs || existing?.createdTimestamp || Date.now();
+        const saved = {
           id,
-          category: String(body.category || 'etkinlik'),
+          category,
           title: String(body.title || ''),
           summary: String(body.summary || ''),
           description: String(body.description || ''),
-          dateLabel: String(body.dateLabel || ''),
+          dateLabel,
           timeLabel: body.timeLabel ? String(body.timeLabel) : null,
           location: String(body.location || ''),
-          approvalStatus: String(body.approvalStatus || 'approved'),
-          published: Boolean(body.published),
+          approvalStatus,
+          published,
           submittedBy: body.submittedBy ? String(body.submittedBy) : null,
-          createdAtLabel: String(body.createdAt || 'Şimdi'),
-          createdTimestamp: Number(body.createdTimestamp) || Date.now(),
-          data: { ...body, id },
+          createdAtLabel: shouldBump ? 'Şimdi' : String(body.createdAt || existing?.createdAtLabel || 'Şimdi'),
+          createdTimestamp: resolvedTimestamp,
+          data: { ...body, id, approvalStatus, published, createdTimestamp: resolvedTimestamp },
           updatedAt: new Date(),
+        };
+        memoryStore.announcements.set(id, saved);
+        return res.json({
+          ok: true,
+          announcement: serializeAnnouncement(saved as typeof announcements.$inferSelect),
         });
-        return res.json({ ok: true });
       }
-      await db
+
+      const [existing] = await db
+        .select()
+        .from(announcements)
+        .where(eq(announcements.id, id));
+      const wasPublished = Boolean(existing?.published && existing?.approvalStatus === 'approved');
+      const requestedTs = Number(body.createdTimestamp) || 0;
+      const shouldBump =
+        willBecomePublished && (!existing || !wasPublished || requestedTs > (existing.createdTimestamp || 0));
+      const resolvedTimestamp = shouldBump
+        ? await getNextMonotonicAnnouncementTimestamp(requestedTs)
+        : requestedTs || existing?.createdTimestamp || Date.now();
+      const resolvedCreatedAtLabel = shouldBump
+        ? 'Şimdi'
+        : String(body.createdAt || existing?.createdAtLabel || 'Şimdi');
+
+      const [saved] = await db
         .insert(announcements)
         .values({
           id,
-          category: String(body.category || 'etkinlik'),
+          category,
           title: String(body.title || ''),
           summary: String(body.summary || ''),
           description: String(body.description || ''),
-          dateLabel: String(body.dateLabel || ''),
+          dateLabel,
           timeLabel: body.timeLabel ? String(body.timeLabel) : null,
           location: String(body.location || ''),
-          approvalStatus: String(body.approvalStatus || 'approved'),
-          published: Boolean(body.published),
+          approvalStatus,
+          published,
           submittedBy: body.submittedBy ? String(body.submittedBy) : null,
-          createdAtLabel: String(body.createdAt || 'Şimdi'),
-          createdTimestamp: Number(body.createdTimestamp) || Date.now(),
-          data: { ...body, id },
+          createdAtLabel: resolvedCreatedAtLabel,
+          createdTimestamp: resolvedTimestamp,
+          data: { ...body, id, approvalStatus, published, createdTimestamp: resolvedTimestamp },
         })
         .onConflictDoUpdate({
           target: announcements.id,
           set: {
-            category: String(body.category || 'etkinlik'),
+            category,
             title: String(body.title || ''),
             summary: String(body.summary || ''),
             description: String(body.description || ''),
-            dateLabel: String(body.dateLabel || ''),
+            dateLabel,
             timeLabel: body.timeLabel ? String(body.timeLabel) : null,
             location: String(body.location || ''),
-            approvalStatus: String(body.approvalStatus || 'approved'),
-            published: Boolean(body.published),
+            approvalStatus,
+            published,
             submittedBy: body.submittedBy ? String(body.submittedBy) : null,
-            createdAtLabel: String(body.createdAt || 'Şimdi'),
-            createdTimestamp: Number(body.createdTimestamp) || Date.now(),
-            data: { ...body, id },
+            createdAtLabel: resolvedCreatedAtLabel,
+            createdTimestamp: resolvedTimestamp,
+            data: { ...body, id, approvalStatus, published, createdTimestamp: resolvedTimestamp },
             updatedAt: new Date(),
           },
-        });
-      return res.json({ ok: true });
+        })
+        .returning();
+      return res.json({ ok: true, announcement: serializeAnnouncement(saved) });
     } catch (error) {
       console.error('Save announcement failed:', error);
       return res.status(500).json({ error: 'Duyuru kaydedilemedi.' });
@@ -1793,48 +2102,87 @@ async function startServer() {
     try {
       const id = sanitizeId(req.params.id, 'post');
       const body = req.body || {};
+      const nextStatus = String(body.approvalStatus || 'approved');
       if (!isSqlConfigured) {
         memoryStore.ensureSeeded();
         const existing = memoryStore.posts.get(id);
-        memoryStore.posts.set(id, {
+        const transitioningToApproved =
+          nextStatus === 'approved' && (!existing || existing.approvalStatus !== 'approved');
+        const saved = {
           id,
-          authorName: existing?.authorName ?? String(body.authorName || 'Üye'),
-          authorLocation: existing?.authorLocation ?? String(body.authorLocation || 'Şıhlı'),
-          authorAvatar: existing?.authorAvatar ?? (body.authorAvatar ? String(body.authorAvatar) : null),
+          authorName: String(body.authorName || existing?.authorName || 'Üye'),
+          authorLocation: String(body.authorLocation || existing?.authorLocation || 'Şıhlı'),
+          authorAvatar:
+            body.authorAvatar !== undefined
+              ? body.authorAvatar
+                ? String(body.authorAvatar)
+                : null
+              : existing?.authorAvatar ?? null,
           content: String(body.content || ''),
-          image: existing?.image ?? (body.image ? String(body.image) : null),
-          createdAtLabel: existing?.createdAtLabel ?? String(body.createdAt || 'Şimdi'),
+          image:
+            body.image !== undefined
+              ? body.image
+                ? String(body.image)
+                : null
+              : existing?.image ?? null,
+          createdAtLabel: transitioningToApproved
+            ? 'Şimdi'
+            : String(body.createdAt || existing?.createdAtLabel || 'Şimdi'),
           likes: Number(body.likes) || 0,
           comments: Array.isArray(body.comments) ? body.comments : [],
-          approvalStatus: String(body.approvalStatus || 'approved'),
-          createdAt: existing?.createdAt ?? new Date(),
-        });
-        return res.json({ ok: true });
+          approvalStatus: nextStatus,
+          createdAt: transitioningToApproved ? new Date() : existing?.createdAt ?? new Date(),
+        };
+        memoryStore.posts.set(id, saved);
+        return res.json({ ok: true, post: serializePost(saved as typeof posts.$inferSelect) });
       }
-      await db
+      const [existing] = await db.select().from(posts).where(eq(posts.id, id));
+      const transitioningToApproved =
+        nextStatus === 'approved' && (!existing || existing.approvalStatus !== 'approved');
+      const resolvedLabel = transitioningToApproved
+        ? 'Şimdi'
+        : String(body.createdAt || existing?.createdAtLabel || 'Şimdi');
+      const resolvedAuthorAvatar =
+        body.authorAvatar !== undefined
+          ? body.authorAvatar
+            ? String(body.authorAvatar)
+            : null
+          : existing?.authorAvatar ?? null;
+      const resolvedImage =
+        body.image !== undefined ? (body.image ? String(body.image) : null) : existing?.image ?? null;
+
+      const [saved] = await db
         .insert(posts)
         .values({
           id,
           authorName: String(body.authorName || 'Üye'),
           authorLocation: String(body.authorLocation || 'Şıhlı'),
-          authorAvatar: body.authorAvatar ? String(body.authorAvatar) : null,
+          authorAvatar: resolvedAuthorAvatar,
           content: String(body.content || ''),
-          image: body.image ? String(body.image) : null,
-          createdAtLabel: String(body.createdAt || 'Şimdi'),
+          image: resolvedImage,
+          createdAtLabel: resolvedLabel,
           likes: Number(body.likes) || 0,
           comments: Array.isArray(body.comments) ? body.comments : [],
-          approvalStatus: String(body.approvalStatus || 'approved'),
+          approvalStatus: nextStatus,
         })
         .onConflictDoUpdate({
           target: posts.id,
           set: {
+            authorName: String(body.authorName || existing?.authorName || 'Üye'),
+            authorLocation: String(body.authorLocation || existing?.authorLocation || 'Şıhlı'),
+            authorAvatar: resolvedAuthorAvatar,
             content: String(body.content || ''),
+            image: resolvedImage,
             likes: Number(body.likes) || 0,
             comments: Array.isArray(body.comments) ? body.comments : [],
-            approvalStatus: String(body.approvalStatus || 'approved'),
+            approvalStatus: nextStatus,
+            ...(transitioningToApproved
+              ? { createdAt: new Date(), createdAtLabel: 'Şimdi' }
+              : {}),
           },
-        });
-      return res.json({ ok: true });
+        })
+        .returning();
+      return res.json({ ok: true, post: serializePost(saved) });
     } catch (error) {
       console.error('Update post failed:', error);
       return res.status(500).json({ error: 'Paylaşım güncellenemedi.' });
@@ -2219,6 +2567,7 @@ async function startServer() {
     setInterval(() => {
       ensureSeededDatabase()
         .then(() => ensureDailyNotificationsForToday())
+        .then(() => ensureDueScheduledNotificationsPublished())
         .catch(() => undefined);
     }, 60 * 1000);
   });

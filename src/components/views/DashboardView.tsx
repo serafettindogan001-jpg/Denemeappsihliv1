@@ -123,7 +123,12 @@ import {
 import { downloadCsvFile, downloadExcelWorkbook, type ExcelSheetData } from '../../utils/excelExport';
 import { resolveYouTubePreview } from '../../utils/youtube';
 import { buildMemberApprovedWhatsAppMessage, buildWhatsAppUrl } from '../../utils/whatsapp';
+import {
+  findApprovedWeddingConflict,
+  parseWeddingDateKey,
+} from '../../utils/weddingCalendar';
 import type { GoogleAuthAttemptResult } from '../../services/sihliFirestore';
+import { WeddingCalendar } from '../ui/WeddingCalendar';
 import {
   FacebookIcon,
   InstagramIcon,
@@ -783,6 +788,19 @@ export function DashboardView({
   const handleCreateAnnouncementSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim() || !newSummary.trim()) return;
+    if (newCat === 'dugun') {
+      if (!parseWeddingDateKey(newDate)) {
+        onNotify?.('Lütfen düğün takviminden geçerli bir tarih seçin.');
+        return;
+      }
+      const conflict = findApprovedWeddingConflict(announcements, newDate);
+      if (conflict) {
+        onNotify?.(
+          `${newDate} tarihinde zaten onaylı bir düğün (${conflict.title}) mevcut. Aynı güne ikinci düğün eklenemez.`
+        );
+        return;
+      }
+    }
     onCreateAnnouncement({
       category: newCat,
       title: newTitle.trim(),
@@ -2268,55 +2286,77 @@ export function DashboardView({
                     </div>
                   </div>
 
+                  <div className="bg-white dark:bg-[#191B20] rounded-2xl border border-[#ECECEF] dark:border-[#2A2D36] p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-[#202124] dark:text-[#F3F4F6]">
+                        Onaylı Düğün Doluluk Takvimi (Kırmızı günler onaylanmıştır)
+                      </p>
+                    </div>
+                    <WeddingCalendar mode="browse" compact announcements={announcements} />
+                  </div>
+
                   {pendingWeddings.length === 0 ? (
                     <div className="bg-white dark:bg-[#191B20] rounded-2xl border border-[#ECECEF] dark:border-[#2A2D36] p-8 text-center text-sm text-[#85858B] dark:text-[#A1A5B0]">
                       Onay bekleyen düğün tarihi bulunmuyor.
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {pendingWeddings.map((w) => (
-                        <div
-                          key={w.id}
-                          className="bg-white dark:bg-[#191B20] rounded-2xl border border-[#ECECEF] dark:border-[#2A2D36] p-4 space-y-2"
-                        >
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                            <div className="space-y-1">
-                              <p className="text-xs font-semibold text-[#981F35] dark:text-[#E56B7F]">
-                                Gönderen: {w.submittedBy || 'Üye'} · {w.dateLabel} · {w.timeLabel}
-                              </p>
-                              <h3 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
-                                {w.title}
-                              </h3>
-                              <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">
-                                {w.location} · İletişim: {w.contactName} {w.contactPhone}
-                              </p>
-                              <p className="text-xs text-[#202124]/80 dark:text-[#E5E7EB]">{w.description}</p>
+                      {pendingWeddings.map((w) => {
+                        const dateConflict = findApprovedWeddingConflict(announcements, w.dateLabel, w.id);
+                        return (
+                          <div
+                            key={w.id}
+                            className={`bg-white dark:bg-[#191B20] rounded-2xl border p-4 space-y-2 ${
+                              dateConflict
+                                ? 'border-[#DC2626]/40'
+                                : 'border-[#ECECEF] dark:border-[#2A2D36]'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                              <div className="space-y-1">
+                                <p className="text-xs font-semibold text-[#981F35] dark:text-[#E56B7F]">
+                                  Gönderen: {w.submittedBy || 'Üye'} · {w.dateLabel} · {w.timeLabel}
+                                </p>
+                                <h3 className="font-display text-base font-bold text-[#202124] dark:text-[#F3F4F6]">
+                                  {w.title}
+                                </h3>
+                                <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">
+                                  {w.location} · İletişim: {w.contactName} {w.contactPhone}
+                                </p>
+                                <p className="text-xs text-[#202124]/80 dark:text-[#E5E7EB]">{w.description}</p>
+                                {dateConflict && (
+                                  <p className="text-[11px] font-semibold text-[#DC2626] dark:text-[#F87171]">
+                                    Çakışma: {w.dateLabel} tarihinde zaten onaylı düğün ({dateConflict.title}) var. Aynı güne ikinci düğün onaylanamaz.
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(dateConflict)}
+                                  onClick={() => onApproveAnnouncement(w.id)}
+                                  className="min-h-[40px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{dateConflict ? 'Tarih Dolu' : 'Onayla & Yayınla'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onRejectAnnouncement(w.id)}
+                                  className="min-h-[40px] px-3.5 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#C9364B] hover:bg-[#C9364B]/8 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>Reddet</span>
+                                </button>
+                              </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => onApproveAnnouncement(w.id)}
-                                className="min-h-[40px] px-3.5 rounded-xl bg-[#25865B] hover:bg-[#1D6B48] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                                <span>Onayla & Yayınla</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onRejectAnnouncement(w.id)}
-                                className="min-h-[40px] px-3.5 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#C9364B] hover:bg-[#C9364B]/8 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                                <span>Reddet</span>
-                              </button>
-                            </div>
+                            <AdminReplyThread
+                              replies={w.replies}
+                              onSendReply={(text) => onReplyAnnouncement(w.id, text)}
+                            />
                           </div>
-                          <AdminReplyThread
-                            replies={w.replies}
-                            onSendReply={(text) => onReplyAnnouncement(w.id, text)}
-                          />
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
@@ -2325,46 +2365,55 @@ export function DashboardView({
                       <h3 className="font-display text-xs font-bold uppercase tracking-wider text-[#C9364B]">
                         Reddedilen Düğün Talepleri ({rejectedWeddings.length}) · Geri Alınabilir
                       </h3>
-                      {rejectedWeddings.map((w) => (
-                        <div
-                          key={w.id}
-                          className="bg-white dark:bg-[#191B20] rounded-2xl border border-[#C9364B]/25 p-4 space-y-2"
-                        >
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="space-y-0.5">
-                              <p className="text-xs font-semibold text-[#C9364B]">
-                                Reddedildi · {w.submittedBy || 'Üye'} · {w.dateLabel}
-                              </p>
-                              <p className="font-display text-sm font-bold text-[#202124] dark:text-[#F3F4F6]">
-                                {w.title}
-                              </p>
-                              <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">{w.location}</p>
+                      {rejectedWeddings.map((w) => {
+                        const dateConflict = findApprovedWeddingConflict(announcements, w.dateLabel, w.id);
+                        return (
+                          <div
+                            key={w.id}
+                            className="bg-white dark:bg-[#191B20] rounded-2xl border border-[#C9364B]/25 p-4 space-y-2"
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div className="space-y-0.5">
+                                <p className="text-xs font-semibold text-[#C9364B]">
+                                  Reddedildi · {w.submittedBy || 'Üye'} · {w.dateLabel}
+                                </p>
+                                <p className="font-display text-sm font-bold text-[#202124] dark:text-[#F3F4F6]">
+                                  {w.title}
+                                </p>
+                                <p className="text-xs text-[#85858B] dark:text-[#A1A5B0]">{w.location}</p>
+                                {dateConflict && (
+                                  <p className="text-[11px] font-semibold text-[#DC2626] dark:text-[#F87171]">
+                                    Çakışma: {w.dateLabel} tarihi ({dateConflict.title}) tarafından dolu.
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => onRevertAnnouncement(w.id)}
+                                  className="min-h-[38px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#202124] dark:text-[#F3F4F6] hover:bg-[#F7F7F5] dark:hover:bg-[#23262E] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>Geri Al (Beklemeye Al)</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(dateConflict)}
+                                  onClick={() => onApproveAnnouncement(w.id)}
+                                  className="min-h-[38px] px-3 rounded-xl bg-[#25865B] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{dateConflict ? 'Tarih Dolu' : 'Onayla'}</span>
+                                </button>
+                              </div>
                             </div>
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => onRevertAnnouncement(w.id)}
-                                className="min-h-[38px] px-3 rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] text-[#202124] dark:text-[#F3F4F6] hover:bg-[#F7F7F5] dark:hover:bg-[#23262E] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>Geri Al (Beklemeye Al)</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onApproveAnnouncement(w.id)}
-                                className="min-h-[38px] px-3 rounded-xl bg-[#25865B] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                                <span>Onayla</span>
-                              </button>
-                            </div>
+                            <AdminReplyThread
+                              replies={w.replies}
+                              onSendReply={(text) => onReplyAnnouncement(w.id, text)}
+                            />
                           </div>
-                          <AdminReplyThread
-                            replies={w.replies}
-                            onSendReply={(text) => onReplyAnnouncement(w.id, text)}
-                          />
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -4108,34 +4157,44 @@ export function DashboardView({
                   )}
 
                   {newCat === 'dugun' && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">Tarih</label>
-                        <input
-                          type="text"
-                          value={newDate}
-                          onChange={(e) => setNewDate(e.target.value)}
-                          className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">Saat</label>
-                        <input
-                          type="text"
-                          value={newTime}
-                          onChange={(e) => setNewTime(e.target.value)}
-                          placeholder="18:30 – 23:00"
-                          className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-sm text-[#202124] dark:text-[#F3F4F6] dark:placeholder:text-[#717682] focus:outline-none focus:border-[#981F35]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">Konum / Salon</label>
-                        <input
-                          type="text"
-                          value={newLocation}
-                          onChange={(e) => setNewLocation(e.target.value)}
-                          className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
-                        />
+                    <div className="space-y-3">
+                      <WeddingCalendar
+                        mode="select"
+                        compact
+                        announcements={announcements}
+                        selectedDateKey={parseWeddingDateKey(newDate)}
+                        onSelectEmptyDate={(_key, formatted) => setNewDate(formatted)}
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">Seçilen Tarih</label>
+                          <input
+                            type="text"
+                            value={newDate}
+                            onChange={(e) => setNewDate(e.target.value)}
+                            placeholder="Örn: 12 Aralık 2026"
+                            className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">Saat</label>
+                          <input
+                            type="text"
+                            value={newTime}
+                            onChange={(e) => setNewTime(e.target.value)}
+                            placeholder="18:30 – 23:00"
+                            className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-sm text-[#202124] dark:text-[#F3F4F6] dark:placeholder:text-[#717682] focus:outline-none focus:border-[#981F35]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">Konum / Salon</label>
+                          <input
+                            type="text"
+                            value={newLocation}
+                            onChange={(e) => setNewLocation(e.target.value)}
+                            className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3 text-sm text-[#202124] dark:text-[#F3F4F6] focus:outline-none focus:border-[#981F35]"
+                          />
+                        </div>
                       </div>
                     </div>
                   )}

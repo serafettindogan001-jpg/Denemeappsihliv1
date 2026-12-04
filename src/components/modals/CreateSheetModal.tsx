@@ -9,7 +9,13 @@ import {
   X,
 } from 'lucide-react';
 import { INITIAL_VOLUNTEER_AREAS } from '../../data/sihliData';
+import type { AnnouncementItem } from '../../types/sihli';
+import {
+  findApprovedWeddingConflict,
+  parseWeddingDateKey,
+} from '../../utils/weddingCalendar';
 import { SafeImage } from '../ui/BrandMark';
+import { WeddingCalendar } from '../ui/WeddingCalendar';
 
 export type SheetMode = 'post' | 'wedding' | 'job' | 'volunteer';
 
@@ -19,6 +25,8 @@ interface CreateSheetModalProps {
   defaultMode?: SheetMode;
   photoOnly?: boolean;
   volunteerAreas?: string[];
+  announcements?: AnnouncementItem[];
+  initialWeddingDate?: string;
   onPublishPost: (content: string, location: string, image?: string) => void;
   onSubmitWeddingRequest: (payload: {
     title: string;
@@ -51,6 +59,8 @@ export function CreateSheetModal({
   defaultMode = 'post',
   photoOnly = false,
   volunteerAreas = INITIAL_VOLUNTEER_AREAS,
+  announcements = [],
+  initialWeddingDate = '',
   onPublishPost,
   onSubmitWeddingRequest,
   onSubmitJobProposal,
@@ -64,12 +74,14 @@ export function CreateSheetModal({
 
   // Wedding fields
   const [wedTitle, setWedTitle] = useState('');
-  const [wedDate, setWedDate] = useState('');
+  const [wedDate, setWedDate] = useState(initialWeddingDate);
   const [wedTime, setWedTime] = useState('18:30 – 23:00');
   const [wedLocation, setWedLocation] = useState('Şıhlı Sosyal Tesisleri Düğün Salonu');
   const [wedContactName, setWedContactName] = useState('');
   const [wedContactPhone, setWedContactPhone] = useState('');
   const [wedDesc, setWedDesc] = useState('');
+
+  const wedDateKey = parseWeddingDateKey(wedDate);
 
   // Job fields
   const [jobTitle, setJobTitle] = useState('');
@@ -93,6 +105,16 @@ export function CreateSheetModal({
       setVolArea(volunteerAreas[0]);
     }
   }, [volunteerAreas, volArea]);
+
+  useEffect(() => {
+    if (open) {
+      setMode(photoOnly ? 'post' : defaultMode);
+      if (initialWeddingDate) {
+        setWedDate(initialWeddingDate);
+      }
+      setError('');
+    }
+  }, [open, photoOnly, defaultMode, initialWeddingDate]);
 
   if (!open) return null;
 
@@ -130,21 +152,34 @@ export function CreateSheetModal({
     }
 
     if (mode === 'wedding') {
-      if (!wedTitle.trim() || !wedDate.trim() || !wedLocation.trim()) {
-        setError('Lütfen düğün başlığı, tarih ve konum alanlarını doldurun.');
+      if (!wedDate.trim() || !parseWeddingDateKey(wedDate)) {
+        setError('Lütfen takvimden boş (müsait) bir düğün günü seçin.');
+        return;
+      }
+      const conflict = findApprovedWeddingConflict(announcements, wedDate);
+      if (conflict) {
+        setError(
+          `${wedDate} tarihinde onaylı bir düğün (${conflict.title}) bulunduğu için bu güne ikinci düğün eklenemez. Lütfen boş bir gün seçin.`
+        );
+        return;
+      }
+      if (!wedTitle.trim() || !wedLocation.trim() || !wedContactName.trim()) {
+        setError('Lütfen düğün başlığı, iletişim kişisi (ad soyad) ve konum alanlarını doldurun.');
         return;
       }
       onSubmitWeddingRequest({
         title: wedTitle.trim(),
         dateLabel: wedDate.trim(),
-        timeLabel: wedTime.trim() || '18:00',
+        timeLabel: wedTime.trim() || '18:30 – 23:00',
         location: wedLocation.trim(),
-        contactName: wedContactName.trim() || 'Aile Temsilcisi',
+        contactName: wedContactName.trim(),
         contactPhone: wedContactPhone.trim(),
         description: wedDesc.trim() || `${wedTitle.trim()} daveti.`,
       });
       setWedTitle('');
       setWedDate('');
+      setWedContactName('');
+      setWedContactPhone('');
       setWedDesc('');
       onClose();
       return;
@@ -340,14 +375,30 @@ export function CreateSheetModal({
           )}
 
           {mode === 'wedding' && (
-            <div className="space-y-3">
-              <div className="rounded-xl bg-[#981F35]/6 border border-[#981F35]/15 px-3.5 py-2.5 text-xs text-[#981F35]">
-                Eklediğiniz düğün veya nişan tarihi yönetici onayının ardından takvim ve rezervasyon alanında yayınlanacaktır.
+            <div className="space-y-3.5">
+              <div className="rounded-xl bg-[#981F35]/6 border border-[#981F35]/15 px-3.5 py-2.5 text-xs text-[#981F35] dark:text-[#E56B7F] leading-relaxed">
+                Kırmızı dolgulu günler onaylı düğün olduğu için kapalıdır. Takvimden boş bir gün seçip isim, soy isim ve davetinize ait bilgileri girin; yönetici onayladığında seçtiğiniz gün kırmızıya dönecektir.
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1.5">
+                  Takvimden Boş Gün Seçin
+                </span>
+                <WeddingCalendar
+                  mode="select"
+                  compact
+                  announcements={announcements}
+                  selectedDateKey={wedDateKey}
+                  onSelectEmptyDate={(_key, formatted) => {
+                    setWedDate(formatted);
+                    setError('');
+                  }}
+                />
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">
-                  Düğün / Nişan Başlığı
+                  Düğün / Nişan Başlığı (Gelin & Damat Ad Soyad)
                 </label>
                 <input
                   type="text"
@@ -360,13 +411,15 @@ export function CreateSheetModal({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">Tarih</label>
+                  <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">
+                    Seçilen Tarih
+                  </label>
                   <input
                     type="text"
+                    readOnly
                     value={wedDate}
-                    onChange={(e) => setWedDate(e.target.value)}
-                    placeholder="Örn: 27 Aralık 2026"
-                    className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3.5 text-sm text-[#202124] dark:text-[#F3F4F6] dark:placeholder:text-[#717682] focus:outline-none focus:border-[#981F35]"
+                    placeholder="Takvimden gün seçin"
+                    className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3.5 text-sm font-semibold text-[#202124] dark:text-[#F3F4F6] dark:placeholder:text-[#717682] cursor-default focus:outline-none"
                   />
                 </div>
                 <div>
@@ -396,13 +449,13 @@ export function CreateSheetModal({
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-xs font-semibold text-[#202124] dark:text-[#F3F4F6] mb-1">
-                    İletişim Kişisi
+                    Ad Soyad (İletişim Kişisi)
                   </label>
                   <input
                     type="text"
                     value={wedContactName}
                     onChange={(e) => setWedContactName(e.target.value)}
-                    placeholder="Aile yetkilisi"
+                    placeholder="Örn: Ahmet Kaya"
                     className="w-full min-h-[42px] rounded-xl border border-[#ECECEF] dark:border-[#2A2D36] bg-[#F7F7F5] dark:bg-[#111215] px-3.5 text-sm text-[#202124] dark:text-[#F3F4F6] dark:placeholder:text-[#717682] focus:outline-none focus:border-[#981F35]"
                   />
                 </div>
